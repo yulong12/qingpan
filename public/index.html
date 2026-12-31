@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>轻盘 · 局域网存储</title>
+  <link rel="manifest" href="/app.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon.png" />
+  <link rel="stylesheet" href="/style.css" />
+  <script type="module" src="/app.js"></script>
+  <body>
+    <header>
+      <div>
+        <img src="/icon.png" width="36" height="36" alt="" />轻盘
+        <small id="state">连接中</small>
+        <button id="manager" hidden>管理</button
+        ><button id="pair" hidden><i data-i="phone"></i>连接手机</button>
+      </div>
+    </header>
+    <main>
+      <section id="login" hidden>
+        <h1>连接轻盘</h1>
+        <p>在服务器上打开轻盘，点击「连接手机」查看配对码。</p>
+        <form>
+          <input
+            id="code"
+            aria-label="配对码"
+            inputmode="numeric"
+            pattern="[0-9]{8}"
+            maxlength="8"
+            placeholder="8 位配对码"
+            required
+          /><button class="primary">配对并进入</button>
+        </form>
+        <button id="passwordLogin" type="button">账号密码登录</button>
+        <p role="alert" id="err"></p>
+      </section>
+      <div id="drive" hidden>
+        <section id="hero">
+          <svg viewBox="0 0 640 230" aria-hidden="true" id="art">
+            <defs>
+              <linearGradient id="ice" x2="0" y2="1">
+                <stop stop-color="#fff" />
+                <stop offset="1" stop-color="#a6cfff" />
+              </linearGradient>
+              <linearGradient id="blue" x2=".3" y2="1">
+                <stop stop-color="#599aff" />
+                <stop offset="1" stop-color="#1752e9" />
+              </linearGradient>
+              <linearGradient id="face" x2="0" y2="1">
+                <stop stop-color="#7dc2ff" />
+                <stop offset="1" stop-color="#397bfa" />
+              </linearGradient>
+            </defs>
+            <g
+              fill="none"
+              stroke="#fff"
+              opacity=".68"
+              transform="rotate(-14 370 140)"
+            >
+              <ellipse cx="370" cy="140" rx="308" ry="78" />
+              <ellipse
+                cx="370"
+                cy="140"
+                rx="265"
+                ry="63"
+                stroke-dasharray="5 6"
+              />
+            </g>
+            <ellipse
+              cx="393"
+              cy="202"
+              rx="139"
+              ry="14"
+              fill="#8db7ff"
+              opacity=".25"
+            />
+            <g transform="rotate(-7 390 116)">
+              <path
+                fill="url(#blue)"
+                d="M290 175V62Q290 49 304 49H355L376 68H475Q489 68 489 82V175Z"
+              />
+              <g transform="rotate(17 400 100)">
+                <rect
+                  x="380"
+                  y="23"
+                  width="96"
+                  height="130"
+                  rx="9"
+                  fill="url(#ice)"
+                />
+                <path
+                  stroke="#87b5ff"
+                  stroke-width="6"
+                  stroke-linecap="round"
+                  d="M396 43h48m-48 14h62m-62 14h54"
+                />
+              </g>
+              <g transform="rotate(-10 350 100)">
+                <rect
+                  x="313"
+                  y="65"
+                  width="101"
+                  height="84"
+                  rx="8"
+                  fill="white"
+                />
+                <rect
+                  x="320"
+                  y="72"
+                  width="87"
+                  height="62"
+                  rx="4"
+                  fill="#b8e7ff"
+                />
+                <circle cx="340" cy="88" r="8" fill="#ffca61" />
+                <path
+                  d="M320 126l24-24 12 9 23-25 28 30v18h-87"
+                  fill="#67b9ec"
+                />
+              </g>
+              <path
+                d="M289 103Q288 91 302 91H492Q505 91 502 105L491 183Q489 197 474 197H312Q298 197 297 184Z"
+                fill="url(#face)"
+                stroke="#bfe6ff"
+                stroke-width="2"
+              />
+              <path
+                stroke="white"
+                fill="none"
+                stroke-width="10"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M395 166v-43m-18 18 18-18 18 18"
+              />
+            </g>
+            <path
+              fill="#fff"
+              d="M248 65q3-9 5-11 3-2 11-4-14-3-16-16-2 13-16 16 13 2 16 15M535 96l5-11 11-5-11-4-5-12-4 12-12 4 12 5Z"
+            />
+            <circle cx="214" cy="145" r="7" fill="#84baff" />
+            <circle cx="546" cy="158" r="9" fill="#fff" />
+          </svg>
+          <h1>我的网盘</h1>
+          <p><i data-i="disk"></i><span id="free"></span></p>
+          <button class="primary" id="upload">
+            <i data-i="upload"></i>上传文件
+          </button>
+          <span class="hint">或拖放文件到这里</span
+          ><input type="file" multiple hidden id="picker" />
+        </section>
+        <nav></nav>
+        <div id="queue" aria-live="polite"></div>
+        <section id="list">
+          <div class="tools">
+            <h2>全部文件</h2>
+            <span id="count"></span
+            ><label
+              ><i data-i="search"></i
+              ><input
+                type="search"
+                id="search"
+                placeholder="搜索"
+                aria-label="搜索文件" /></label
+            ><button id="refresh" aria-label="刷新">
+              <i data-i="refresh"></i>
+            </button>
+          </div>
+          <div id="bar"></div>
+          <div id="tabs"></div>
+          <div id="batch"></div>
+          <div id="rows"></div>
+        </section>
+      </div>
+      <p id="error" role="alert"></p>
+      <dialog>
+        <button id="close" aria-label="关闭">×</button>
+        <h2>连接 iPhone</h2>
+        <p>连接同一 Wi-Fi，在轻盘 App 中输入</p>
+        <strong id="url"></strong>
+        <p>也可以在局域网中查找服务器，核对地址后输入配对码。</p>
+        <b id="pin"></b>
+        <p>此码允许读写主账号文件。家庭成员可在「我的」中建立独立账号。</p>
+      </dialog>
+      <dialog id="panel"></dialog>
+    </main>
+  </body>
+</html>

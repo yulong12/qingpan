@@ -1,0 +1,22 @@
+node_modules/
+storage/
+*.log
+*.err
+xcuserdata/
+DerivedData/
+*.xcuserstate
+.DS_Store
+
+.env
+tls/
+*.key
+*.ipa
+*.xcarchive/
+backups/
+ios/build/
+# Local previews and packaged source
+/desktop.png
+/grid.png
+/manage.png
+/phone.png
+/QingPan-iOS.zip
