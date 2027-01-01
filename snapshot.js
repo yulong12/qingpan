@@ -59,7 +59,7 @@ async function checksum(f) {
 async function scan(dir, prefix = '') {
   const rows = []
   for (const e of await fs.readdir(dir, { withFileTypes: true })) {
-    if (!prefix && [manifest, 'pair.legacy'].includes(e.name)) continue
+    if (!prefix && [manifest, 'pair.legacy','.desktop.json'].includes(e.name)) continue
     const p = path.join(dir, e.name),
       name = prefix + e.name
     if (e.isDirectory())

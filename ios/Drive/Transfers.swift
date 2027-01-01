@@ -9,7 +9,6 @@ import BackgroundTasks
 import UIKit
 import Network
 
-let defaults = UserDefaults.standard
 let fm = FileManager.default
 let appRoot = URL.applicationSupportDirectory.appending(path: "QingPan")
 let groupID = "group." + (Bundle.main.bundleIdentifier ?? "com.localdrive.qingpan")
@@ -18,17 +17,6 @@ let taskID = "com.localdrive.qingpan.backup"
 func directory(_ url: URL) throws -> URL {
     try fm.createDirectory(at: url, withIntermediateDirectories: true)
     return url
-}
-
-func digest(_ url: URL) throws -> String {
-    let handle = try FileHandle(forReadingFrom: url)
-    defer { try? handle.close() }
-    var h = SHA256()
-    while let bytes = try handle.read(upToCount: 1048576), !bytes.isEmpty {
-        try Task.checkCancellation()
-        h.update(data: bytes)
-    }
-    return h.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
 struct Transfer: Codable, Identifiable {
@@ -57,34 +45,11 @@ struct ProgressReply: Decodable {
     let error: String?
 }
 
-final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
-}
-
-func serverURL(_ address: String) throws -> URL {
-    let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard var u = URLComponents(string: raw.contains("://") ? raw : "http://" + raw),
-          ["http","https"].contains(u.scheme ?? ""), u.user == nil, u.password == nil,
-          let host = u.host else { throw URLError(.badURL) }
-    let parts = host.split(separator: ".").compactMap { UInt8($0) }
-    guard parts.count == 4, parts.map({ String($0) }).joined(separator: ".") == host,
-          parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) ||
-          (parts[0] == 172 && (16...31).contains(parts[1])) else { throw URLError(.badURL) }
-    u.port = u.port ?? 8787
-    u.path = "/"
-    u.query = nil
-    u.fragment = nil
-    guard let result = u.url else { throw URLError(.badURL) }
-    return result
-}
-
 @MainActor
 final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
     static let shared = Transfers()
     @Published var jobs: [Transfer] = [] {
-        didSet { persist() }
+        didSet { persist(); updateLive() }
     }
     @Published var message = ""
     @Published var scanning = false
@@ -217,7 +182,7 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
             message = "已保存 " + saved
             revision += 1
             active.remove(id)
-            transient.remove(id)
+            transient.remove(id); retries.removeValue(forKey:id)
             notifyComplete()
             speed = ""
             pump()
@@ -239,14 +204,30 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
         let task = background.uploadTask(with: req, fromFile: job.chunk)
         task.taskDescription = id
         lastStart[id] = Date()
+        let limit = defaults.integer(forKey:"transferLimit")
+        if limit > 0 {
+            let delay = max(0,Double(bytes.count) / (1024 * Double(limit)) - 0.2)
+            task.earliestBeginDate = Date().addingTimeInterval(delay)
+        }
         task.resume()
     }
     func fail(_ id: String, _ error: String) {
         guard active.contains(id) else { return }
         if let i = jobs.firstIndex(where: { $0.id == id }), !jobs[i].paused { jobs[i].error = error }
         active.remove(id)
+        if transient.contains(id), retries[id,default:0] < 3 {
+            retries[id,default:0] += 1
+            let delay = UInt64(3 * retries[id,default:1])
+            Task {
+                try? await Task.sleep(nanoseconds:delay * 1_000_000_000)
+                if wifi, transient.remove(id) != nil, let i = jobs.firstIndex(where:{$0.id == id && !$0.paused && $0.error != nil}) {
+                    jobs[i].error = nil; pump()
+                }
+            }
+        }
         pump()
     }
+    private var retries:[String:Int] = [:]
     func toggle(_ job: Transfer, cancel: Bool = false) {
         guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
         if cancel {
@@ -265,6 +246,7 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
         }
         pump()
     }
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let id = dataTask.taskIdentifier
         MainActor.assumeIsolated { responses[id, default:Data()].append(data) }
@@ -292,10 +274,18 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
         let owner = account
         let permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard permission == .authorized || permission == .limited else { message = "请在系统设置中允许访问照片"; return }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let charging = defaults.bool(forKey:"onlyCharging")
+        let album = defaults.string(forKey:"albumFilter") ?? ""
         let assets = PHAsset.fetchAssets(with: nil as PHFetchOptions?)
         for index in 0..<assets.count {
             if Task.isCancelled || (index % 40 == 0 && owner != account) || !wifi || !defaults.bool(forKey:"backup") { return }
+            if charging && ![UIDevice.BatteryState.charging,.full].contains(UIDevice.current.batteryState) { message = "等待充电后继续扫描"; return }
             let asset = assets.object(at: index)
+            if !album.isEmpty {
+                let groups = PHAssetCollection.fetchAssetCollectionsContaining(asset,with:.album,options:nil)
+                if !(0..<groups.count).contains(where:{ groups.object(at:$0).localizedTitle == album }) { continue }
+            }
             let resources = PHAssetResource.assetResources(for: asset)
             for resource in resources where [.photo,.video,.pairedVideo,.alternatePhoto].contains(resource.type) {
                 for folder in backupFolders(asset) {
@@ -319,6 +309,7 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
     }
     func importShared() async {
         guard !importing else { return }
+        let initial = account
         importing = true
         defer { importing = false }
         guard let inbox = fm.containerURL(forSecurityApplicationGroupIdentifier:groupID)?.appending(path:"Inbox"),
@@ -326,6 +317,7 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
         for folder in folders {
             do {
                 for url in try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil) {
+                    guard initial == account else {return}
                     try await add(url,dir:"")
                     try fm.removeItem(at:url)
                 }
@@ -363,41 +355,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 
-
-enum SessionKey {
-    static let query: [String:Any] = [
-        kSecClass as String:kSecClassGenericPassword,
-        kSecAttrService as String:Bundle.main.bundleIdentifier ?? "QingPan",
-        kSecAttrAccount as String:"paired-device"
-    ]
-    static func load() -> String {
-        var search = query
-        search[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        if SecItemCopyMatching(search as CFDictionary, &item) == errSecSuccess,
-           let data = item as? Data, let value = String(data:data, encoding:.utf8) {
-            return value
-        }
-        if let legacy = defaults.string(forKey:"credential"), !legacy.isEmpty, store(legacy) { return legacy }
-        return ""
-    }
-    static func store(_ value: String) -> Bool {
-        var attrs = query
-        attrs[kSecValueData as String] = Data(value.utf8)
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let result = SecItemAdd(attrs as CFDictionary,nil)
-        if result == errSecDuplicateItem {
-            let changes = [kSecValueData as String: Data(value.utf8)]
-            guard SecItemUpdate(query as CFDictionary,changes as CFDictionary) == errSecSuccess else { return false }
-        } else if result != errSecSuccess { return false }
-        defaults.removeObject(forKey:"credential")
-        return true
-    }
-    static func clear() {
-        SecItemDelete(query as CFDictionary)
-        defaults.removeObject(forKey:"credential")
-    }
-}
 
 func identifier(_ value:String) -> String {
     SHA256.hash(data:Data(value.utf8)).map { String(format:"%02x",$0) }.joined()

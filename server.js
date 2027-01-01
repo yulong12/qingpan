@@ -5,7 +5,14 @@ import {
   unpack,
   documentText,
 } from './media.js'
-import { share, shared, login, setPassword, vault } from './privacy.js'
+import {
+  share,
+  shared,
+  passwordHash,
+  login,
+  setPassword,
+  vault,
+} from './privacy.js'
 import {
   monitor,
   settings,
@@ -21,14 +28,14 @@ import {
   history,
   alerts,
 } from './operations.js'
-import { table, rootOf, hashFile } from './library.js'
+import { home, table, rootOf, hashFile } from './library.js'
 import http from 'node:http'
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { BlockList } from 'node:net'
-import { randomUUID } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { randomUUID, randomBytes, createHmac } from 'node:crypto'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import Bonjour from 'bonjour-service'
@@ -170,7 +177,66 @@ async function serve(req, res, f, preview, uid = 'public') {
     res,
   )
 }
-async function manage({ op, id, name, write, quota, password }) {
+const desktopKey = randomBytes(32).toString('hex')
+const roleOf = (u) =>
+  u.id === 'owner' || u.role === 'admin' ? 'admin' : 'user'
+const needsSetup = () => !users.get('owner').password
+async function setup({ name, password }) {
+  return exclusive('first-admin', async () => {
+    check(needsSetup(), '管理员已经初始化', 409)
+    check(
+      typeof name === 'string' &&
+        name.trim() &&
+        name.trim().length <= 40 &&
+        !users.all().some((u) => u.id !== 'owner' && u.name === name.trim()),
+      '请使用不重复的管理员账号',
+    )
+    const hash = await passwordHash(password)
+    const owner = {
+      ...users.get('owner'),
+      name: name.trim(),
+      password: hash,
+      role: 'admin',
+    }
+    users.set('owner', owner)
+    audit(owner, '首次建立管理员')
+    return owner
+  })
+}
+async function manage(
+  actor,
+  { op, id, name, write, quota, password, role = 'user' },
+) {
+  const target = users.get(id || '')
+  if (actor.id !== 'owner') {
+    check(
+      op !== 'role' && role !== 'admin',
+      '只有主管理员可以分配管理员角色',
+      403,
+    )
+    if (target && roleOf(target) === 'admin')
+      check(id === actor.id && op === 'password', '不能管理其他管理员', 403)
+    if (op === 'revoke')
+      check(
+        roleOf(users.get(devices.get(id)?.user || '') || {}) !== 'admin',
+        '不能撤销其他管理员',
+        403,
+      )
+  }
+  if (op === 'role') {
+    check(
+      actor.id === 'owner' &&
+        target &&
+        id !== 'owner' &&
+        ['admin', 'user'].includes(role) &&
+        target.password,
+      '请先设置账号密码',
+    )
+    users.set(id, { ...target, role, write: role === 'admin' || target.write })
+    for (const d of devices.all()) if (d.user === id) devices.del(d.id)
+    audit(actor, '修改账号角色', target.name + ' ' + role)
+    return
+  }
   if (op === 'password') return setPassword(id, password)
   if (op === 'quota') {
     const u = users.get(id)
@@ -191,23 +257,34 @@ async function manage({ op, id, name, write, quota, password }) {
       '请输入未使用的账号名',
     )
     id = randomUUID()
-    users.set(id, { id, name: name.trim(), code: pin(), write: !!write })
+    check(['admin', 'user'].includes(role))
+    check(password || role === 'user', '管理员必须设置密码')
+    const hash = password ? await passwordHash(password) : undefined
+    check(!users.all().some((u) => u.name === name.trim()), '账号已存在', 409)
+    users.set(id, {
+      id,
+      name: name.trim(),
+      role,
+      password: hash,
+      code: pin(),
+      write: role === 'admin' || !!write,
+    })
   } else {
     const u = users.get(id)
     check(u)
     if (op === 'rotate') users.set(id, { ...u, code: pin() })
-    else if (op === 'permission' && id !== 'owner')
+    else if (op === 'permission' && roleOf(u) !== 'admin')
       users.set(id, { ...u, write: !!write })
     else if (op === 'disable' && id !== 'owner') {
       users.set(id, { ...u, disabled: !u.disabled, code: pin() })
       for (const d of devices.all()) if (d.user === id) devices.del(d.id)
     } else check(false)
   }
-  audit(users.get('owner'), op, id)
+  audit(actor, op, id)
 }
 async function handle(req, res) {
   const peer = req.socket.remoteAddress
-  const admin = req.socket.localAddress === local && peer === local
+  const loopback = req.socket.localAddress === local && peer === local
   const origin = scheme + '://' + req.headers.host
   function send(status, data) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -220,7 +297,7 @@ async function handle(req, res) {
     "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
   )
   check(
-    (admin
+    (loopback
       ? [local + ':' + port, 'localhost:' + port].includes(req.headers.host)
       : privateNet.check(peer) && allowed.check(peer) && origin === url) &&
       (!req.headers.origin || req.headers.origin === origin) &&
@@ -228,12 +305,26 @@ async function handle(req, res) {
     '禁止访问',
     403,
   )
+  const desktop = loopback && req.headers['x-qingpan-app'] === desktopKey
   const u = new URL(req.url, origin),
     route = u.pathname,
     q = u.searchParams
   const get = req.method === 'GET',
     post = req.method === 'POST',
     put = req.method === 'PUT'
+  if (get && route === '/desktop-check' && loopback) {
+    const nonce = q.get('nonce')
+    check(/^[a-f0-9]{32}$/.test(nonce))
+    return send(200, {
+      proof: createHmac('sha256', desktopKey).update(nonce).digest('hex'),
+    })
+  }
+  if (get && route === '/client')
+    return send(200, {
+      desktop,
+      setup: desktop && needsSetup(),
+      passwordLogin: !!tls || loopback,
+    })
   if (get && Object.hasOwn(types, route)) {
     const data = await readFile(
       new URL(
@@ -253,16 +344,20 @@ async function handle(req, res) {
   }
   if (get && route.startsWith('/shared/'))
     return serve(req, res, await shared(route.slice(8)), false)
-  if ((route === '/pair' || route === '/login') && post) {
-    if (route === '/login') check(tls || admin, '密码登录请先开启 HTTPS', 403)
+  if ((route === '/pair' || route === '/login' || route === '/setup') && post) {
+    if (route === '/setup') check(desktop, '请在 Windows 客户端初始化', 403)
+    if (route === '/login')
+      check(tls || loopback, '密码登录请先开启 HTTPS', 403)
     const count = failures.get(peer) || 0
     check(count < 6, '请一分钟后重试', 429)
     const owner =
-      route === '/login'
-        ? await login(await body(req))
-        : users
-            .all()
-            .find((u) => !u.disabled && u.code === req.headers['x-code'])
+      route === '/setup'
+        ? await setup(await body(req))
+        : route === '/login'
+          ? await login(await body(req))
+          : users
+              .all()
+              .find((u) => !u.disabled && u.code === req.headers['x-code'])
     if (!owner) {
       failures.set(peer, count + 1)
       audit(users.get('owner'), '登录失败', peer)
@@ -272,19 +367,24 @@ async function handle(req, res) {
     failures.delete(peer)
     const token = randomUUID(),
       id = sha(token)
+    const appSession = desktop && route !== '/pair'
     devices.set(id, {
+      desktop: appSession,
+      expires: appSession ? Date.now() + 8 * 3600000 : undefined,
       id,
       user: owner.id,
       peer,
       time: Date.now(),
       agent: req.headers['user-agent']?.slice(0, 120),
     })
-    audit(owner, '配对', peer)
+    audit(owner, route === '/pair' ? '配对' : '账号登录', peer)
     res.setHeader(
       'Set-Cookie',
-      'drive=' +
+      (appSession ? 'desktopDrive=' : 'drive=') +
         token +
-        '; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict' +
+        (appSession
+          ? '; Path=/; HttpOnly; SameSite=Strict'
+          : '; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict') +
         (tls ? '; Secure' : ''),
     )
     return send(200, { token })
@@ -293,17 +393,38 @@ async function handle(req, res) {
     req.headers.authorization?.replace(/^Bearer /, '') ||
     req.headers.cookie
       ?.split('; ')
-      .find((v) => v.startsWith('drive='))
-      ?.slice(6) ||
+      .find((v) => v.startsWith(desktop ? 'desktopDrive=' : 'drive='))
+      ?.split('=')[1] ||
     ''
   const device = devices.get(sha(token))
-  const user = admin ? users.get('owner') : device && users.get(device.user)
-  check(user && !user.disabled, '请先配对', 401)
+  const user = device && users.get(device.user)
+  check(
+    user &&
+      !user.disabled &&
+      (!device.desktop || desktop) &&
+      (!device.expires || device.expires > Date.now()),
+    '请先登录',
+    401,
+  )
+  const admin = desktop && device.desktop && roleOf(user) === 'admin'
+  if (route === '/ops' || route === '/admin')
+    check(admin, '需要 Windows 管理员账号登录', 403)
   if (route === '/ops') {
     check(admin, '仅限服务器本机', 403)
     if (get) return send(200, await monitor())
     check(post)
     const input = await body(req)
+    if (input.op === 'stop') {
+      check(user.id === 'owner', '仅主管理员可停止服务', 403)
+      audit(user, '停止服务')
+      devices.del(device.id)
+      res.once('finish', () => {
+        Promise.all(
+          servers.map((s) => new Promise((resolve) => s.close(resolve))),
+        ).then(() => process.exit(0))
+      })
+      return send(200, {})
+    }
     if (input.op === 'backup') return send(200, await snapshot())
     if (input.op === 'migrate')
       return send(200, await migrate(input.id, input.dir))
@@ -315,23 +436,30 @@ async function handle(req, res) {
   }
   if (route === '/admin') {
     check(admin, '仅限服务器本机', 403)
-    if (post) await manage(await body(req))
+    if (post)
+      await exclusive('accounts', () =>
+        body(req).then((input) => manage(user, input)),
+      )
     return send(200, {
-      users: users
+      users: users.all().map(({ password, ...u }) => ({
+        ...u,
+        role: roleOf(u),
+        path: rootOf(u),
+        passwordSet: !!password,
+      })),
+      devices: devices
         .all()
-        .map(({ password, ...u }) => ({
-          ...u,
-          path: rootOf(u),
-          passwordSet: !!password,
-        })),
-      devices: devices.all(),
+        .filter((d) => !d.expires || d.expires > Date.now()),
       logs: logs.all().reverse(),
       url,
     })
   }
   if (route === '/logout' && post) {
     if (device) devices.del(device.id)
-    res.setHeader('Set-Cookie', 'drive=; Path=/; Max-Age=0')
+    res.setHeader(
+      'Set-Cookie',
+      (desktop ? 'desktopDrive' : 'drive') + '=; Path=/; Max-Age=0',
+    )
     return send(200, {})
   }
   const lib = await library(user)
@@ -345,12 +473,15 @@ async function handle(req, res) {
       free,
       quota: user.quota || 0,
       uid: user.id,
-      secure: !!tls || admin,
+      secure: !!tls || loopback,
+      role: roleOf(user),
+      desktop,
+      admin: !!admin,
       alerts: admin ? alerts.all().length : 0,
       low: free < Math.max(reserve * 2, 5368709120),
       user: user.name,
       write: user.write,
-      ...(admin ? { code: user.code, url } : {}),
+      ...(desktop && device.desktop ? { code: user.code, url } : {}),
     })
   }
   if (get && route === '/history')
@@ -381,7 +512,7 @@ async function handle(req, res) {
     return send(200, { verified: true })
   }
   if ((post || put) && route === '/vault') {
-    check(tls || admin, '保险箱需要 HTTPS', 403)
+    check(tls || loopback, '保险箱需要 HTTPS', 403)
     const params = put
       ? {
           op: 'upload',
@@ -496,6 +627,9 @@ async function handle(req, res) {
 }
 startTasks()
 await library(users.get('owner'))
+const endpointFile = path.join(home, '.desktop.json')
+const servers = []
+
 for (const host of [local, ...(lan ? [lan.address] : [])]) {
   const handler = (req, res) =>
     (['POST', 'PUT', 'DELETE'].includes(req.method) && req.url !== '/ops'
@@ -524,11 +658,21 @@ for (const host of [local, ...(lan ? [lan.address] : [])]) {
   const server = tls
     ? https.createServer(tls, handler)
     : http.createServer(handler)
+  servers.push(server)
   server.requestTimeout = 0
   server.setTimeout(120000, (s) => s.destroy())
-  server.listen(port, host, () =>
-    console.log(scheme + '://' + host + ':' + port),
-  )
+  server.listen(port, host, async () => {
+    if (host === local)
+      await writeFile(
+        endpointFile,
+        JSON.stringify({
+          url: scheme + '://' + local + ':' + port,
+          key: desktopKey,
+        }),
+        { mode: 0o600 },
+      )
+    console.log(scheme + '://' + host + ':' + port)
+  })
 }
 if (lan && process.env.DISCOVERY !== 'off' && !process.env.NODE_TEST_CONTEXT) {
   const mdns = new Bonjour({ interface: lan.address }, (e) =>

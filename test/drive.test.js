@@ -1,3 +1,4 @@
+import { desktop } from './desktop-helper.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -23,14 +24,8 @@ test('局域网配对、批量上传、文件下载和同名保护', async (t) =
     await rm(dir, { recursive: true, force: true })
   })
   const local = 'http://127.0.0.1:' + port
-  let info
-  for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 100))
-    try {
-      info = await (await fetch(local + '/files')).json()
-      break
-    } catch {}
-  }
+  const app = await desktop(dir)
+  const info = await (await app.fetch(local + '/files')).json()
   assert.ok(info?.code)
   const lan = info.url
   assert.notEqual(lan, local)

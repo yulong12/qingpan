@@ -1,3 +1,4 @@
+import { desktop } from './desktop-helper.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -21,19 +22,15 @@ test('目录、回收站、流媒体、断点、去重、账号隔离和撤销',
     await rm(dir, { recursive: true, force: true })
   })
   const root = 'http://127.0.0.1:21877'
+  let app
   const start = async () => {
     proc = spawn(process.execPath, ['server.js'], {
       env: { ...process.env, PORT: 21877, DATA_DIR: dir, DISCOVERY: 'off' },
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'inherit'],
     })
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 100))
-      try {
-        return await (await fetch(root + '/files')).json()
-      } catch {}
-    }
-    throw Error('startup')
+    app = await desktop(dir)
+    return (await app.fetch(root + '/files')).json()
   }
   const { url, code } = await start()
   const pair = async (code) => ({
@@ -52,7 +49,10 @@ test('目录、回收站、流媒体、断点、去重、账号隔离和撤销',
   const post = async (route, args, status = 200, auth = headers) => {
     const r = await fetch((route === 'admin' ? root : url) + '/' + route, {
       method: 'POST',
-      headers: { ...auth, 'Content-Type': 'application/json' },
+      headers: {
+        ...(route === 'admin' ? app.headers : auth),
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify(args),
     })
     const data = await r.json()
@@ -150,21 +150,22 @@ test('目录、回收站、流媒体、断点、去重、账号隔离和撤销',
     args: ['--no-proxy-server'],
   })
   t.after(() => b.close())
-  const page = await b.newPage({ viewport: { width: 375, height: 780 } })
+  const page = await b.newPage({ viewport: { width: 1180, height: 830 } })
   page.setDefaultTimeout(4000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
+  await page.setExtraHTTPHeaders(app.headers)
   await page.goto(root)
   await page.click('#rows [role=button]')
   await page.waitForSelector('#bar button:text("资料")')
   await page.click('nav button:text("收藏")')
   await page.click('#rows [role=button]')
-  await page.waitForSelector('dialog[open] video')
-  await page.keyboard.press('Escape')
+  await page.waitForSelector('section#panel video')
+  await page.click('#myFiles')
   await page.click('nav button:text("我的")')
   await page.click('button:text("管理账号和设备")')
-  await page.waitForSelector('dialog strong:text("家人")')
-  await page.keyboard.press('Escape')
+  await page.waitForSelector('section#panel strong:text("家人")')
+  await page.click('#myFiles')
   await page.click('nav button:text-is("文件")')
   assert.ok(
     await page.evaluate(

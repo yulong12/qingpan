@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<TargetFramework>net10.0-windows</TargetFramework>
+<OutputType>WinExe</OutputType>
+<UseWPF>true</UseWPF>
+<UseWindowsForms>true</UseWindowsForms>
+<StartupObject>Qing.Program</StartupObject>
+<Nullable>enable</Nullable>
+<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+<ApplicationIcon Condition="Exists('../windows/work/icon.ico')">../windows/work/icon.ico</ApplicationIcon>
+</PropertyGroup>
+<ItemGroup>
+<Compile Remove="Setup.cs"/>
+<FrameworkReference Include="Microsoft.AspNetCore.App"/>
+<PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.0"/>
+<PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11"/>
+<PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2"/>
+<Content Include="../public/*" Link="mobile/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+<Content Include="../node_modules/@noble/hashes/sha2.js;../node_modules/@noble/hashes/_md.js;../node_modules/@noble/hashes/_u64.js;../node_modules/@noble/hashes/utils.js;../node_modules/@noble/hashes/LICENSE" Link="mobile/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+</ItemGroup>
+</Project>
+

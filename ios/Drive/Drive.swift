@@ -1,11 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import CoreTransferable
+import FileProvider
 import PhotosUI
 import UserNotifications
 import Photos
 import LocalAuthentication
-import WebKit
 import BackgroundTasks
 struct MediaFile: Transferable {
     let url: URL
@@ -37,86 +37,20 @@ struct Share: UIViewControllerRepresentable {
 
 
 
-final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    let browser = NetServiceBrowser()
-    var services: [NetService] = []
-    @Published var addresses: [String] = []
-    func start() {
-        browser.stop()
-        addresses = []
-        services = []
-        browser.delegate = self
-        browser.searchForServices(ofType:"_qingpan._tcp.",inDomain:"local.")
-    }
-    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        services.append(service)
-        service.delegate = self
-        service.resolve(withTimeout:6)
-    }
-    func netServiceDidResolveAddress(_ sender: NetService) {
-        if let data = sender.txtRecordData(), let bytes = NetService.dictionary(fromTXTRecord:data)["url"],
-           let value = String(data:bytes,encoding:.utf8), (try? serverURL(value)) != nil, !addresses.contains(value) {
-            addresses.append(value)
-        }
-    }
-}
-
-@MainActor struct DriveBrowser: UIViewRepresentable {
-    let url: URL
-    let token: String
-    let receive: ([String:Any]) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context:Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .nonPersistent()
-        cfg.userContentController.add(context.coordinator,name:"drive")
-        let view = WKWebView(frame:.zero,configuration:cfg)
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
-        if let cookie = HTTPCookie(properties:[.name:"drive",.value:token,.domain:url.host!, .path:"/",.originURL:url]) {
-            cfg.websiteDataStore.httpCookieStore.setCookie(cookie) { view.load(URLRequest(url:url)) }
-        }
-        return view
-    }
-    func updateUIView(_ view:WKWebView,context:Context) {}
-    static func dismantleUIView(_ view:WKWebView,coordinator:Coordinator) {
-        view.configuration.userContentController.removeScriptMessageHandler(forName:"drive")
-    }
-    @MainActor class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
-        var owner: DriveBrowser
-        init(_ owner:DriveBrowser) { self.owner = owner }
-        func webView(_ webView:WKWebView, decidePolicyFor action:WKNavigationAction, decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
-            let target = action.request.url
-            let embedded = action.targetFrame?.isMainFrame == false && target?.scheme == owner.url.scheme && target?.host == owner.url.host && target?.port == owner.url.port && target?.path == "/file"
-            decisionHandler(target == owner.url || embedded ? .allow : .cancel)
-        }
-        func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
-            if message.frameInfo.isMainFrame, message.webView?.url == owner.url, let dict = message.body as? [String:Any] { owner.receive(dict) }
-        }
-        func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
-            Transfers.shared.message = error.localizedDescription
-        }
-        func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping (Bool)->Void) {
-            let box = UIAlertController(title:message,message:nil,preferredStyle:.alert)
-            box.addAction(UIAlertAction(title:"取消",style:.cancel){ _ in completionHandler(false) })
-            box.addAction(UIAlertAction(title:"确定",style:.default){ _ in completionHandler(true) })
-            webView.window?.rootViewController?.present(box,animated:true)
-        }
-        func webView(_ webView:WKWebView,runJavaScriptTextInputPanelWithPrompt prompt:String,defaultText:String?,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping (String?)->Void) {
-            let box = UIAlertController(title:prompt,message:nil,preferredStyle:.alert)
-            box.addTextField { $0.text = defaultText }
-            box.addAction(UIAlertAction(title:"取消",style:.cancel){ _ in completionHandler(nil) })
-            box.addAction(UIAlertAction(title:"确定",style:.default){ [weak box] _ in completionHandler(box?.textFields?.first?.text) })
-            webView.window?.rootViewController?.present(box,animated:true)
-        }
-        func webView(_ webView:WKWebView,runJavaScriptAlertPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping ()->Void) {
-            Transfers.shared.message = message
-            completionHandler()
-        }
-    }
-}
-
 @main struct DriveApp: App {
+    init() {
+        // Keep previously paired addresses on their original implicit port.
+        if !defaults.bool(forKey:"portMigrationV2") {
+            if !SessionKey.load().isEmpty, let old = defaults.string(forKey:"server") {
+                let raw = old.trimmingCharacters(in:.whitespacesAndNewlines)
+                if var parts = URLComponents(string:raw.contains("://") ? raw : "http://" + raw), parts.port == nil {
+                    parts.port = 8787
+                    if let value = parts.string { defaults.set(value,forKey:"server") }
+                }
+            }
+            defaults.set(true,forKey:"portMigrationV2")
+        }
+    }
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
     var body: some Scene { WindowGroup { DriveView() } }
 }
@@ -130,10 +64,13 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
     @State private var passwordLogin = false
     @State private var username = ""
     @State private var password = ""
+    @AppStorage("showLive") private var showLive = false
     @AppStorage("notifyTransfers") private var notifyTransfers = false
     @State private var removal: [PhotosPickerItem] = []
     @State private var confirmRemoval = false
     @AppStorage("lock") private var lock = false
+    @AppStorage("onlyCharging") private var onlyCharging = false
+    @AppStorage("albumFilter") private var albumFilter = ""
     @AppStorage("backup") private var backup = false
     @State private var code = ""
     @State private var dir = ""
@@ -154,7 +91,7 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                 NavigationStack {
                     Form {
                         Section("同一 Wi-Fi 下的服务器") {
-                            TextField("服务器地址，如 192.168.1.6:8787",text:$address)
+                            TextField("服务器地址，如 192.168.1.6:8788",text:$address)
                                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                             Toggle("使用账号密码（HTTPS）",isOn:$passwordLogin)
                             if passwordLogin {
@@ -167,6 +104,14 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                                 Button(address) { self.address = address }
                             }
                         }.disabled(connecting)
+                        ForEach(SessionKey.profiles.keys.sorted(),id:\.self) { key in
+                            Button((SessionKey.profiles[key] ?? "")+" · "+String(key.prefix(6))) {
+                                if let value = SessionKey.restore(key) {
+                                    address = SessionKey.profiles[key] ?? ""; token = value; reloadOffline()
+                                    Task { await resume() }
+                                }
+                            }.disabled(connecting)
+                        }
                         Text("请核对电脑显示的服务器地址后再输入配对码。")
                     }.navigationTitle("轻盘")
                 }
@@ -174,7 +119,11 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                 TabView(selection:$tab) {
                     Group {
                         if let url = try? serverURL(address) {
-                            DriveBrowser(url:url,token:token,receive:handle).id(service.revision)
+                            LibraryView(base:url, token:token, revision:service.revision, upload:{ folder in
+                                dir = folder;showUpload = true
+                            }, download:{ entry, offline in
+                                save(entry, offline:offline)
+                            }, expired:disconnect)
                         } else { Text("地址无效，请在设置中断开配对") }
                     }.tabItem { Label("网盘",systemImage:"folder") }.tag(0)
                     transfers.tabItem { Label("传输",systemImage:"arrow.up.arrow.down") }.tag(1)
@@ -186,13 +135,15 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                     Button("从文件选择") { choosing = true }
                 }
                 .fileImporter(isPresented:$choosing,allowedContentTypes:[.data],allowsMultipleSelection:true) { result in
+                    let initial = token, destination = dir
                     Task {
                         do {
                             tab = 1
                             for url in try result.get() {
                                 let access = url.startAccessingSecurityScopedResource()
                                 defer { if access { url.stopAccessingSecurityScopedResource() } }
-                                try await service.add(url,dir:dir)
+                                guard token == initial else {return}
+                                try await service.add(url,dir:destination)
                             }
                         } catch { service.message = error.localizedDescription }
                     }
@@ -202,17 +153,20 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                     guard !items.isEmpty else { return }
                     photos = []
                     tab = 1
+                    let initial = token, destination = dir
                     Task {
                         for item in items {
                             do {
                                 guard let file = try await item.loadTransferable(type:MediaFile.self) else { throw URLError(.cannotDecodeContentData) }
                                 defer { try? fm.removeItem(at:file.url.deletingLastPathComponent()) }
-                                try await service.add(file.url,dir:dir)
+                                guard token == initial else {return}
+                                try await service.add(file.url,dir:destination)
                             } catch { service.message = error.localizedDescription }
                         }
                     }
                 }
-                .task { await resume() }
+                .task { UIDevice.current.isBatteryMonitoringEnabled = true; await resume() }
+                .onReceive(NotificationCenter.default.publisher(for:UIDevice.batteryStateDidChangeNotification)) { _ in if onlyCharging { Task { await service.scan() } } }
                 .onChange(of:service.wifi) { _,connected in if connected { Task { await resume() } } }
                 .onChange(of:service.revision) { _,_ in if service.jobs.isEmpty { Task { await service.scan() } } }
             }
@@ -261,11 +215,49 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
         NavigationStack {
             List(offline,id:\.self) { url in
                 Button(url.lastPathComponent) { export = ExportFile(url:url) }
+                    .contextMenu {
+                        Button("发布到“文件”的轻盘共享位置") { providerCopy = true; publish = url }
+                        Button("复制到“文件”中的轻盘目录") { providerCopy = false; publish = url }
+                    }
                     .swipeActions { Button("删除",role:.destructive) {
                         do { try fm.removeItem(at:url); offline.removeAll { $0 == url } }
                         catch { service.message = error.localizedDescription }
                     }}
             }.navigationTitle("离线文件").onAppear { reloadOffline() }
+            .confirmationDialog("复制后可在系统“文件”中访问，切换账号或锁定轻盘后副本仍然可见。",isPresented:Binding(get:{publish != nil},set:{if !$0 {publish = nil}}),titleVisibility:.visible) {
+                Button("复制到我的 iPhone 或 iPad") {
+                    guard let url = publish else {return}
+                    let provider = providerCopy
+                    Task {
+                        do {
+                            try await Task.detached {
+                                if provider {
+                                    guard let group = fm.containerURL(forSecurityApplicationGroupIdentifier:groupID) else {throw CocoaError(.fileWriteNoPermission)}
+                                    let folder = try directory(group.appending(path:"Published"))
+                                    let target = folder.appending(path:String(UUID().uuidString.prefix(10))+"-"+url.lastPathComponent)
+                                    let staging = group.appending(path:UUID().uuidString)
+                                    defer {try? fm.removeItem(at:staging)}
+                                    try fm.copyItem(at:url,to:staging)
+                                    try fm.moveItem(at:staging,to:target)
+                                    return
+                                }
+                                let root = try directory(URL.documentsDirectory)
+                                let target = root.appending(path:url.lastPathComponent)
+                                try fm.copyItem(at:url,to:target)
+                            }.value
+                            if provider {
+                                let domain = NSFileProviderDomain(identifier:NSFileProviderDomainIdentifier("published"),displayName:"轻盘共享")
+                                let domains = try await NSFileProviderManager.domains()
+                                if !domains.contains(where:{$0.identifier == domain.identifier}) {try await NSFileProviderManager.add(domain)}
+                                guard let manager = NSFileProviderManager(for:domain) else {throw CocoaError(.fileReadUnknown)}
+                                try await manager.signalEnumerator(for:.rootContainer)
+                                try await manager.signalEnumerator(for:.workingSet)
+                                service.message = "已发布到轻盘共享"
+                            } else { service.message = "已复制到“文件”中的轻盘目录" }
+                        } catch { service.message = error.localizedDescription }
+                    }
+                }
+            }
         }
     }
     var settings: some View {
@@ -282,6 +274,7 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                             locked = true
                         }
                     }
+                Toggle("锁屏显示上传进度",isOn:$showLive).onChange(of:showLive) { _,_ in service.updateLive() }
                 Toggle("后台传输完成提醒",isOn:$notifyTransfers)
                     .onChange(of:notifyTransfers) { _,on in
                         if on { Task { notifyTransfers = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true } }
@@ -298,6 +291,8 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                                 }
                             } else { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:taskID) }
                         }
+                    Toggle("仅充电时扫描",isOn:$onlyCharging)
+                    TextField("仅备份指定相册（留空为全部）",text:$albumFilter)
                     Text("归档位置 · 相册备份/" + service.deviceFolder)
                     if backup {
                         Button("立即扫描") { Task { await service.scan() } }
@@ -317,6 +312,9 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                     }
                     Text("按设备和相册备份本机原件，动态照片的图片与视频分别保存。后台执行由系统调度。关闭后已排队任务仍会继续。").font(.caption)
                 }
+                Button("保留登录并切换账号") {
+                    if SessionKey.remember(address,token) { disconnect(keep:true) }
+                }.disabled(!service.jobs.isEmpty || service.scanning || downloading)
                 Button("断开配对",role:.destructive) {
                     if let request = try? service.request("logout") {
                         var req = request
@@ -324,7 +322,7 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                         Task { _ = try? await service.foreground.data(for:req) }
                     }
                     disconnect()
-                }.disabled(!service.jobs.isEmpty || service.scanning)
+                }.disabled(!service.jobs.isEmpty || service.scanning || downloading)
             }.navigationTitle("设置")
         }
     }
@@ -343,7 +341,11 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
     func reloadOffline() {
         offline = (try? fm.contentsOfDirectory(at:service.offline,includingPropertiesForKeys:nil)) ?? []
     }
-    func disconnect() {
+    func disconnect() { disconnect(keep:false) }
+    func disconnect(keep:Bool) {
+        if !keep, let base = try? serverURL(address) { SessionKey.removeProfile(fingerprint(base.absoluteString+"|"+token)) }
+        dir = ""; publish = nil; removal = []; photos = []; export = nil
+        service.message = ""
         backup = false
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:taskID)
         for job in service.jobs { service.toggle(job,cancel:true) }
@@ -373,43 +375,25 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                 discovery.browser.stop()
                 code = ""
                 guard SessionKey.store(key) else { service.message = "无法写入系统钥匙串";return }
+                password = ""
                 token = key
                 service.message = ""
             } catch { service.message = error.localizedDescription }
         }
     }
-    func handle(_ message:[String:Any]) {
-        guard let action = message["action"] as? String else { return }
-        switch action {
-        case "expired": disconnect()
-        case "upload": dir = message["dir"] as? String ?? ""; showUpload = true
-        case "vaultDownload":
-            guard let id = message["id"] as? String, let filename = message["name"] as? String,
-                  let password = message["password"] as? String,
-                  filename == (filename as NSString).lastPathComponent, !["",".","..","/"].contains(filename) else { return }
-            let owner = token
-            Task {
-                do {
-                    var req = try service.request("vault")
-                    guard req.url?.scheme == "https" else { throw URLError(.secureConnectionFailed) }
-                    req.httpMethod = "POST"
-                    req.setValue("application/json",forHTTPHeaderField:"Content-Type")
-                    req.httpBody = try JSONEncoder().encode(["op":"read","id":id,"password":password])
-                    let (temp,response) = try await service.foreground.download(for:req)
-                    guard owner == token, (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                    let folder = try directory(fm.temporaryDirectory.appending(path:UUID().uuidString))
-                    let file = folder.appending(path:filename)
-                    try fm.moveItem(at:temp,to:file)
-                    export = ExportFile(url:file)
-                } catch { service.message = error.localizedDescription }
-            }
-        case "offline","download":
-            guard let paths = message["paths"] as? [String], let first = paths.first else { return }
-            let zipped = paths.count > 1 || message["zip"] as? Bool == true
+    @State private var providerCopy = false
+    @State private var publish:URL?
+    @State private var downloading = false
+    func save(_ entry:DriveEntry, offline:Bool) {
+            guard !downloading else { return }
+            let paths = [entry.path], first = entry.path
+            let zipped = entry.dir
             let filename = zipped ? "轻盘.zip" : (first as NSString).lastPathComponent
             guard !["",".","..","/"].contains(filename) else { return }
             let owner = token
+            downloading = true
             Task {
+                defer { downloading = false }
                 do {
                     let req = try service.request(zipped ? "zip":"file",query:paths.map { URLQueryItem(name:zipped ? "path":"name",value:$0) })
                     let temp: URL
@@ -419,16 +403,14 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
                         temp = file
                     } else { temp = try await service.downloadFile(req) }
                     guard owner == token else { throw URLError(.cancelled) }
-                    let target = try directory(action == "offline" ? service.offline : fm.temporaryDirectory.appending(path:UUID().uuidString))
+                    let target = try directory(offline ? service.offline : fm.temporaryDirectory.appending(path:UUID().uuidString))
                     var dest = target.appending(path:filename)
                     if fm.fileExists(atPath:dest.path) { dest = target.appending(path:String(UUID().uuidString.prefix(5))+"-"+filename) }
                     try fm.moveItem(at:temp,to:dest)
-                    if action == "offline" { reloadOffline();tab = 2 }
+                    if offline { reloadOffline();tab = 2 }
                     else { export = ExportFile(url:dest) }
                 } catch { service.message = error.localizedDescription }
             }
-        default: break
-        }
     }
 }
 

@@ -781,3 +781,327 @@ nav button {
   background: #edf4ff;
   color: #1854c7;
 }
+
+body.signing {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(140deg, #edf5ff, #f5f7fb);
+}
+.signing > header,
+.signing > main {
+  display: none;
+}
+#signin {
+  display: grid;
+  grid-template-columns: 42% 58%;
+  width: min(900px, 94vw);
+  overflow: hidden;
+  border-radius: 24px;
+  background: white;
+  box-shadow: 0 16px 65px #15367312;
+}
+#signin aside {
+  background: linear-gradient(145deg, #e4f1ff, #c6deff);
+  padding: 44px 34px 28px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+}
+#signin aside img,
+.brand img {
+  border-radius: 24%;
+}
+#signin aside h1 {
+  font-size: 34px;
+  margin: 14px 0 2px;
+}
+#signin aside small {
+  margin: 0;
+  font-size: 13px;
+  color: #435f89;
+}
+#signin aside p {
+  color: #3d5a85;
+  font-size: 14px;
+}
+.artwork {
+  margin: auto 0;
+  width: 100%;
+}
+.artwork svg {
+  width: 185%;
+  margin: 0 -65%;
+  display: block;
+}
+#accountForm {
+  padding: 48px 14%;
+  min-height: 490px;
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+}
+#accountForm h2 {
+  font-size: 26px;
+}
+#loginTip {
+  margin: 8px 0 16px;
+  color: #667790;
+}
+#accountForm label {
+  display: block;
+  margin: 14px 0 0;
+  color: #30425d;
+  height: auto;
+  padding: 0;
+  border: none;
+  font-size: 14px;
+  outline: none;
+}
+#accountForm input {
+  display: block;
+  padding: 12px 14px;
+  font-size: 15px;
+  margin-top: 6px;
+  border: 1px solid #d6dfec;
+  background: #fbfcff;
+  border-radius: 10px;
+  width: 100%;
+}
+#accountForm input:focus {
+  outline: 2px solid #4c86ff;
+  outline-offset: 1px;
+}
+#signinError {
+  color: #b42318;
+  font-size: 13px;
+  min-height: 34px;
+  padding-top: 6px;
+}
+#rail {
+  width: 210px;
+  height: 100vh;
+  position: fixed;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 16px;
+  overflow: auto;
+  background: white;
+  border-right: 1px solid #e4ebf4;
+}
+#rail .brand {
+  font-size: 22px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 8px 28px;
+}
+#identity {
+  font-weight: 650;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+  margin-left: 10px;
+}
+#role {
+  margin: 4px 10px;
+  color: #2467f5;
+}
+#rail h4 {
+  font-size: 12px;
+  font-weight: 500;
+  color: #657795;
+  margin: 24px 12px 6px;
+}
+#rail button {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 39px;
+  padding-left: 14px;
+}
+#rail button[aria-current='page'] {
+  color: #1757ce;
+  background: #eff5ff;
+}
+#signout {
+  margin-top: auto;
+  color: #596b83;
+}
+body.desktop {
+  padding-left: 210px;
+}
+.desktop > header > div {
+  font-size: 0;
+  height: 64px;
+}
+.desktop > header img,
+.desktop #manager {
+  display: none;
+}
+.desktop main {
+  padding-top: 20px;
+}
+.desktop #hero {
+  padding: 24px 32px;
+}
+.desktop #hero #art {
+  max-width: 60%;
+  right: 0;
+}
+.desktop #bar {
+  flex-wrap: wrap;
+}
+@media (max-height: 640px) {
+  #accountForm {
+    padding: 24px 12%;
+    min-height: 440px;
+  }
+  #rail {
+    padding: 12px;
+  }
+  #rail h4 {
+    margin-top: 9px;
+  }
+}
+
+.stopped {
+  padding: 36px;
+}
+.stopped p {
+  margin-top: 12px;
+}
+
+.desktop #panel {
+  width: 100%;
+  max-height: none;
+  padding: clamp(18px, 3vw, 32px);
+  min-height: 320px;
+}
+.desktop #panel h2 {
+  font-size: 24px;
+}
+.desktop #panel button {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.desktop #panel .back {
+  display: flex;
+  color: #245fcc;
+  padding: 0;
+  margin: 0 0 12px;
+}
+.desktop #panel section {
+  padding: 20px;
+  margin: 18px 0;
+  border-radius: 14px;
+}
+.desktop #panel section small {
+  display: block;
+  margin-bottom: 12px;
+}
+.desktop #panel section button {
+  background: #f2f6fc;
+}
+.desktop #panel section button:hover {
+  background: #e5eeff;
+}
+.desktop #panel .meters {
+  grid-template-columns: repeat(auto-fit, minmax(162px, 1fr));
+}
+.desktop #panel .meters + button {
+  width: auto;
+  margin-right: 8px;
+}
+.desktop #panel input:not([type='file']) {
+  display: block;
+  max-width: 560px;
+}
+.desktop #panel .settings {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(260px, 40%)), 1fr)
+  );
+  gap: 10px 24px;
+  margin-bottom: 18px;
+}
+.desktop #panel .settings > div:nth-child(5) {
+  grid-column-start: 1;
+}
+.desktop #panel .settings input {
+  max-width: none;
+}
+#panel table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 20px;
+  font-size: 14px;
+  text-align: left;
+}
+#panel th,
+#panel td {
+  padding: 12px 10px;
+  border-bottom: 1px solid #edf1f7;
+}
+#panel th {
+  background: #f5f8fd;
+  color: #536781;
+  font-weight: 500;
+}
+.desktop #panel th {
+  white-space: nowrap;
+}
+.desktop #panel td:first-child {
+  width: 175px;
+  color: #62748c;
+}
+#panel tbody tr:hover {
+  background: #f8fbff;
+}
+#panel .empty {
+  justify-content: center;
+  padding: 55px 0;
+}
+#feedback {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  background: #e4efff;
+  color: #184d9d;
+  border-radius: 10px;
+  padding: 12px 18px;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+
+#confirmation {
+  overflow-wrap: anywhere;
+}
+#confirmation p {
+  margin: 16px 0 24px;
+  line-height: 1.8;
+}
+#confirmation > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+#confirmation button {
+  min-width: 88px;
+  height: 40px;
+  padding: 0 18px;
+  font-size: 14px;
+}
+#confirmation button:first-child {
+  border: 1px solid #dbe3ef;
+}
+#confirmation .stop {
+  color: white;
+  background: #c7343d;
+}
+#confirmation .stop:hover {
+  background: #ae242e;
+}

@@ -51,7 +51,8 @@ function row(name) {
   return el
 }
 
-const panel = $('panel')
+let panel = $('panel')
+let client = {}
 const native = window.webkit?.messageHandlers?.drive
 let data,
   dir = '',
@@ -70,20 +71,164 @@ function button(text, fn, cls = '') {
     try {
       await fn()
     } catch (e) {
-      alert(e.message)
+      notice(e.message)
       await refresh()
     }
   }
   return b
 }
-function modal(title) {
-  panel.replaceChildren(
-    button('×', () => panel.close(), 'close'),
-    el('h2', title),
+
+let activePage = 'myFiles'
+const positions = new Map()
+let logQuery = '',
+  settingsDraft = {}
+const pages = {
+  myFiles: showDrive,
+  myTransfers: transferLog,
+  overview: dashboard,
+  accounts: admin,
+  schedule: maintenance,
+  logs: logView,
+}
+function confirmAction(message, action = '确认') {
+  if (!client.desktop) return window.confirm(message)
+  if ($('confirmation')) return false
+  const dialog = el('dialog')
+  dialog.id = 'confirmation'
+  dialog.setAttribute('aria-labelledby', 'confirmTitle')
+  dialog.setAttribute('aria-describedby', 'confirmMessage')
+  const title = el(
+    'h2',
+    action === '确认' ? '轻盘 · 确认操作' : '轻盘 · ' + action,
   )
-  if (!panel.open) panel.showModal()
+  title.id = 'confirmTitle'
+  const description = el('p', message)
+  description.id = 'confirmMessage'
+  const actions = el('div')
+  const cancel = button('取消', () => dialog.close())
+  cancel.autofocus = true
+  actions.append(
+    cancel,
+    button(
+      action,
+      () => dialog.close('yes'),
+      action === '停止服务' ? 'stop' : 'primary',
+    ),
+  )
+  dialog.append(title, description, actions)
+  document.body.append(dialog)
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.remove()
+      resolve(dialog.returnValue === 'yes')
+    }
+    dialog.showModal()
+  })
+}
+function notice(message) {
+  if (!client.desktop) return alert(message)
+  const status = $('feedback')
+  status.textContent = message
+  status.hidden = false
+}
+function activate(id) {
+  if (!panel.dataset.detail) positions.set(activePage, scrollY)
+  activePage = id
+  $('feedback').hidden = true
+  for (const key of Object.keys(pages)) {
+    if (key === id) $(key).setAttribute('aria-current', 'page')
+    else $(key).removeAttribute('aria-current')
+  }
+}
+function restorePosition() {
+  window.scrollTo(0, positions.get(activePage) || 0)
+}
+function showDrive() {
+  activate('myFiles')
+  panel.hidden = true
+  delete panel.dataset.detail
+  panel.replaceChildren()
+  $('drive').hidden = false
+  restorePosition()
+}
+function closeView() {
+  if (!client.desktop) return panel.close()
+  if (!panel.hidden) return pages[activePage]()
+}
+function openView(title, page) {
+  if (!client.desktop) {
+    panel.replaceChildren(button('×', closeView, 'close'), el('h2', title))
+    if (!panel.open) panel.showModal()
+    return panel
+  }
+  activate(page || activePage)
+  $('drive').hidden = true
+  const next = el('section')
+  next.id = 'panel'
+  next.dataset.page = activePage
+  if (!page) {
+    next.dataset.detail = 'true'
+    next.append(button('← 返回' + $(activePage).textContent, closeView, 'back'))
+  }
+  next.append(el('h2', title))
+  panel.replaceWith(next)
+  panel = next
+  window.scrollTo(0, 0)
+  return next
 }
 panel.onclose = () => panel.replaceChildren()
+document.addEventListener('keydown', (event) => {
+  if (
+    event.key === 'Escape' &&
+    client.desktop &&
+    !$('confirmation') &&
+    panel.dataset.detail
+  )
+    closeView()
+})
+async function loadPage(title, page, route) {
+  const target = openView(title, page)
+  const loading = el('p', '正在加载…')
+  target.append(loading)
+  try {
+    const result = await api(route)
+    if (!loading.isConnected) return
+    loading.remove()
+    requestAnimationFrame(() => {
+      if (target === panel && !target.hidden && client.desktop)
+        restorePosition()
+    })
+    return result
+  } catch (e) {
+    if (!loading.isConnected) return
+    loading.textContent = e.message
+    target.append(button('重试', pages[page]))
+    if (e.status === 401) await refresh()
+  }
+}
+function editField(title, label, value, save) {
+  if (!client.desktop) {
+    const result = prompt(label, value)
+    if (result !== null) return save(result)
+    return
+  }
+  const target = openView(title)
+  const field = input(label, value)
+  const submit = button(
+    '保存',
+    async () => {
+      if (!field.value.trim()) return notice('请填写内容')
+      await save(field.value.trim())
+      if (target === panel && !target.hidden) await closeView()
+    },
+    'primary',
+  )
+  field.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.isComposing) submit.click()
+  }
+  target.append(el('p', label), field, submit)
+  field.select()
+}
 async function api(route, body) {
   const r = await fetch(
     '/' + route,
@@ -112,8 +257,9 @@ function navigate(next, path = '') {
   render()
 }
 async function act(op, paths, extra = {}) {
+  const origin = panel
   await api('action', { op, paths, ...extra })
-  panel.close()
+  if (origin === panel) closeView()
   selecting = false
   selected.clear()
   await refresh()
@@ -138,7 +284,7 @@ function download(paths) {
 function operations(paths) {
   const single = paths.length === 1
   const e = single && entries.find((e) => e.path === paths[0])
-  modal(single ? e.name : '已选 ' + paths.length + ' 项')
+  openView(single ? e.name : '已选 ' + paths.length + ' 项')
   const add = (text, fn, cls) => panel.append(button(text, fn, cls))
   add('下载', () => download(paths))
   if (single) {
@@ -151,7 +297,7 @@ function operations(paths) {
         if (/\.zip$/i.test(e.name))
           add('解压到当前目录', async () => {
             await api('extract?name=' + encodeURIComponent(e.path), {})
-            panel.close()
+            closeView()
             await refresh()
           })
       }
@@ -165,15 +311,16 @@ function operations(paths) {
   if (!data.write) return
   if (single)
     add('重命名', () => {
-      const name = prompt('新名称', e.name)
-      if (name && name !== e.name) return act('rename', paths, { name })
+      return editField('重命名', '新名称', e.name, (name) => {
+        if (name && name !== e.name) return act('rename', paths, { name })
+      })
     })
   for (const [op, title] of [
     ['move', '移动'],
     ['copy', '复制'],
   ]) {
     add(title + '到…', () => {
-      modal(title + '到')
+      openView(title + '到')
       const select = el('select')
       for (const path of [
         '',
@@ -195,8 +342,8 @@ function operations(paths) {
   }
   add(
     '移入回收站',
-    () => {
-      if (confirm('将 ' + paths.length + ' 项移入回收站？'))
+    async () => {
+      if (await confirmAction('将 ' + paths.length + ' 项移入回收站？'))
         return act('trash', paths)
     },
     'danger',
@@ -205,9 +352,9 @@ function operations(paths) {
 function preview(e) {
   const type = category(e.name)
   if (e.dir) return navigate('文件', e.path)
-  if (/\.(pdf|docx?|xlsx?|txt|csv|md)$/i.test(e.name)) return documentPreview(e)
+  if (/\.(pdf|docx?|xlsx?|pptx?|txt|csv|md)$/i.test(e.name)) return documentPreview(e)
   if (![1, 2, 4].includes(type)) return operations([e.path])
-  modal(e.name)
+  openView(e.name)
   const viewer = el(type === 1 ? 'img' : type === 2 ? 'video' : 'audio')
   viewer.controls = true
   viewer.playsInline = true
@@ -244,7 +391,7 @@ function preview(e) {
           video.onerror = () => {
             video.remove()
             viewer.hidden = false
-            alert('当前设备无法播放此视频编码')
+            notice('当前设备无法播放此视频编码')
           }
           panel.insertBefore(video, viewer)
           await video.play()
@@ -255,32 +402,22 @@ function preview(e) {
   e.recent = Date.now()
 }
 async function admin() {
-  const a = await api('admin')
-  modal('账号和设备')
+  const a = await loadPage('账号与设备', 'accounts', 'admin')
+  if (!a) return
   const change = async (params) => {
+    const origin = panel
     await api('admin', params)
     await refresh()
-    await admin()
+    if (origin === panel && !panel.hidden) await admin()
   }
-  panel.append(
-    button(
-      '＋ 新建独立账号',
-      () => {
-        const name = prompt('账号名称')
-        if (name)
-          return change({
-            op: 'create',
-            name,
-            write: confirm('允许上传和管理文件？取消则为只读。'),
-          })
-      },
-      'primary',
-    ),
-  )
+  panel.append(button('＋ 新建账号', () => newAccount(change), 'primary'))
   for (const u of a.users) {
     const box = el('section')
     box.append(
-      el('strong', u.name),
+      el(
+        'strong',
+        u.name + ' · ' + (u.role === 'admin' ? '管理员' : '普通账号'),
+      ),
       el(
         'p',
         u.disabled
@@ -292,37 +429,58 @@ async function admin() {
       el('small', u.path),
       button('密码设置', () => changePassword(u)),
       button('配额 · ' + (u.quota ? size(u.quota) : '不限'), () => {
-        const gb = prompt(
+        return editField(
+          '设置配额 · ' + u.name,
           '容量上限，GiB（0 不限制）',
           String((u.quota || 0) / 1073741824),
+          (gb) => {
+            const quota = Math.floor(Number(gb) * 1073741824)
+            if (!Number.isSafeInteger(quota) || quota < 0)
+              throw Error('请输入有效容量')
+            return change({ op: 'quota', id: u.id, quota })
+          },
         )
-        if (gb !== null)
-          return change({
-            op: 'quota',
-            id: u.id,
-            quota: Math.floor(Number(gb) * 1073741824),
-          })
       }),
-      button('迁移存储', async () => {
-        const dir = prompt(
+      button('迁移存储', () =>
+        editField(
+          '迁移存储 · ' + u.name,
           '输入已有的本机目录，例如 D:/网盘。将创建独立子目录，校验后切换，原目录保留。',
-        )
-        if (dir && confirm('迁移期间暂时停止写入，是否继续？')) {
-          const result = await api('ops', { op: 'migrate', dir, id: u.id })
-          alert('已切换至 ' + result.dest)
-          await refresh()
-          await admin()
-        }
-      }),
+          '',
+          async (dir) => {
+            if (
+              dir &&
+              (await confirmAction('迁移期间暂时停止写入，是否继续？'))
+            ) {
+              const result = await api('ops', { op: 'migrate', dir, id: u.id })
+              await refresh()
+              if (activePage === 'accounts') await admin()
+              notice('已切换至 ' + result.dest)
+            }
+          },
+        ),
+      ),
     )
     box.append(button('更换配对码', () => change({ op: 'rotate', id: u.id })))
-    if (u.id !== 'owner')
+    if (u.id !== 'owner' && data.uid === 'owner')
       box.append(
-        button(u.write ? '设为只读' : '允许读写', () =>
-          change({ op: 'permission', id: u.id, write: !u.write }),
-        ),
-        button(u.disabled ? '恢复账号' : '停用并断开', () => {
-          if (confirm('确认更改账号状态？'))
+        button(u.role === 'admin' ? '改为普通账号' : '设为管理员', async () => {
+          if (await confirmAction('更改角色将注销该账号所有设备，是否继续？'))
+            return change({
+              op: 'role',
+              id: u.id,
+              role: u.role === 'admin' ? 'user' : 'admin',
+            })
+        }),
+      )
+    if (u.id !== 'owner' && (u.role !== 'admin' || data.uid === 'owner'))
+      box.append(
+        u.role === 'admin'
+          ? el('span')
+          : button(u.write ? '设为只读' : '允许读写', () =>
+              change({ op: 'permission', id: u.id, write: !u.write }),
+            ),
+        button(u.disabled ? '恢复账号' : '停用并断开', async () => {
+          if (await confirmAction('确认更改账号状态？'))
             return change({ op: 'disable', id: u.id })
         }),
       )
@@ -332,8 +490,8 @@ async function admin() {
         el('small', d.agent),
         button(
           '撤销设备',
-          () => {
-            if (confirm('断开此设备并更换该账号配对码？'))
+          async () => {
+            if (await confirmAction('断开此设备并更换该账号配对码？'))
               return change({ op: 'revoke', id: d.id })
           },
           'danger',
@@ -342,14 +500,46 @@ async function admin() {
     }
     panel.append(box)
   }
+  panel.append(button('操作日志', pages.logs))
+}
+function newAccount(change) {
+  openView('新建账号')
+  const name = input('账号名称'),
+    password = input('初始密码（至少 10 位）', '', 'password')
+  name.maxLength = 40
+  const role = el('select')
+  role.add(new Option('普通账号', 'user'))
+  if (data.uid === 'owner') role.add(new Option('管理员账号', 'admin'))
+  const write = el('select')
+  write.add(new Option('读写文件', 'yes'))
+  write.add(new Option('只读文件', 'no'))
+  role.onchange = () => {
+    write.hidden = role.value === 'admin'
+  }
   panel.append(
-    button('操作日志', () => {
-      return logView(a.logs)
-    }),
+    el('p', '新账号拥有独立的文件库。'),
+    name,
+    password,
+    role,
+    write,
+    button(
+      '创建账号',
+      () => {
+        if (password.value.length < 10) return notice('请设置至少 10 位的密码')
+        return change({
+          op: 'create',
+          name: name.value,
+          password: password.value,
+          role: role.value,
+          write: write.value === 'yes',
+        })
+      },
+      'primary',
+    ),
   )
 }
 function profile() {
-  modal(data.user)
+  openView(data.user)
   panel.append(
     el('p', (data.write ? '读写' : '只读') + ' · ' + location.host),
     el('strong', '剩余 ' + size(data.free)),
@@ -360,7 +550,7 @@ function profile() {
     button('私密保险箱', () => safeBox()),
   )
   if (data.quota) panel.append(el('p', '容量上限 ' + size(data.quota)))
-  if (data.code)
+  if (data.admin)
     panel.append(
       button(
         '服务器管理' + (data.alerts ? ' · ' + data.alerts + ' 条提醒' : ''),
@@ -372,8 +562,8 @@ function profile() {
   for (const e of entries) if (!e.dir) totals[category(e.name)] += e.size
   totals[0] = totals.reduce((a, b) => a + b)
   groups.forEach((g, i) => panel.append(el('p', g + ' · ' + size(totals[i]))))
-  if (data.code) panel.append(button('管理账号和设备', admin, 'primary'))
-  else if (!native)
+  if (data.admin) panel.append(button('管理账号和设备', admin, 'primary'))
+  if (!native && !data.desktop)
     panel.append(
       button('断开配对', async () => {
         await api('logout', {})
@@ -444,11 +634,17 @@ function render(limit = 150) {
         button(
           '＋ 新建相册',
           async () => {
-            const name = prompt('相册名称（对应根目录下的文件夹）')
-            if (name) {
-              await act('mkdir', [], { name, target: '' })
-              navigate('相册', name)
-            }
+            return editField(
+              '新建相册',
+              '相册名称（对应根目录下的文件夹）',
+              '',
+              async (name) => {
+                if (name) {
+                  await act('mkdir', [], { name, target: '' })
+                  navigate('相册', name)
+                }
+              },
+            )
           },
           'accent',
         ),
@@ -470,8 +666,12 @@ function render(limit = 150) {
         button(
           '＋ 新建文件夹',
           () => {
-            const name = prompt('文件夹名称')
-            if (name) return act('mkdir', [], { name, target: dir })
+            return editField(
+              '新建文件夹',
+              '文件夹名称',
+              '',
+              (name) => name && act('mkdir', [], { name, target: dir }),
+            )
           },
           'accent',
         ),
@@ -595,8 +795,8 @@ function render(limit = 150) {
           button('恢复', () => act('restore', [e.id])),
           button(
             '彻底删除',
-            () => {
-              if (confirm('永久删除「' + e.name + '」？无法恢复。'))
+            async () => {
+              if (await confirmAction('永久删除「' + e.name + '」？无法恢复。'))
                 return act('purge', [e.id])
             },
             'danger',
@@ -672,12 +872,52 @@ async function refresh() {
   try {
     data = await api('files?deep')
     entries = data.entries
-    $('manager').hidden = !data.code
+    $('manager').hidden = !data.admin
+    if (data.desktop) {
+      document.body.className = 'desktop'
+      $('signin').hidden = true
+      if ($('rail').hidden) activate('myFiles')
+      $('rail').hidden = false
+      $('identity').textContent = data.user
+      $('role').textContent = data.admin ? '管理员' : '普通账号'
+      $('management').hidden = !data.admin
+      $('stopService').hidden = data.uid !== 'owner'
+      $('stopService').onclick = async () => {
+        if (
+          !(await confirmAction(
+            '停止服务后，所有设备将断开连接。下次打开轻盘时会重新启动。',
+            '停止服务',
+          ))
+        )
+          return
+        try {
+          await api('ops', { op: 'stop' })
+          document.body.className = 'signing'
+          const notice = el('section', '', 'stopped')
+          notice.append(
+            el('h2', '服务已停止'),
+            el('p', '请关闭此窗口，再次启动轻盘即可恢复服务。'),
+          )
+          document.body.replaceChildren(notice)
+        } catch (e) {
+          notice(e.message)
+        }
+      }
+      for (const [id, open] of Object.entries(pages)) $(id).onclick = open
+      $('signout').onclick = async () => {
+        if (!(await confirmAction('确定退出当前账号？', '退出登录'))) return
+        try {
+          await api('logout', {})
+        } finally {
+          location.reload()
+        }
+      }
+    }
     $('manager').textContent = data.alerts ? '管理 · ' + data.alerts : '管理'
     $('manager').onclick = dashboard
     if (dir && !entries.some((e) => e.dir && e.path === dir)) dir = ''
     $('login').hidden = true
-    $('drive').hidden = false
+    $('drive').hidden = data.desktop && !panel.hidden
     $('state').className = 'online'
     $('state').textContent = '局域网已连接'
     $('free').textContent =
@@ -693,6 +933,10 @@ async function refresh() {
     $('state').className = ''
     if (e.status === 401) {
       $('drive').hidden = true
+      if (client.desktop) {
+        showSignIn()
+        return
+      }
       $('login').hidden = false
       $('state').textContent = '等待配对'
       if (native) native.postMessage({ action: 'expired' })
@@ -702,7 +946,7 @@ async function refresh() {
     }
   }
 }
-document.querySelector('form').onsubmit = async (ev) => {
+document.querySelector('#login form').onsubmit = async (ev) => {
   ev.preventDefault()
   try {
     const r = await fetch('/pair', {
@@ -717,7 +961,17 @@ document.querySelector('form').onsubmit = async (ev) => {
     $('err').textContent = e.message
   }
 }
-$('pair').onclick = () => document.querySelector('dialog').showModal()
+$('pair').onclick = () => {
+  if (!client.desktop) return document.querySelector('dialog').showModal()
+  const target = openView('连接 iPhone')
+  target.append(
+    el('p', '连接同一 Wi-Fi，在轻盘 App 中输入服务器地址'),
+    el('strong', data.url),
+    el('p', '也可以在局域网中查找服务器，核对地址后输入配对码。'),
+    el('b', data.code),
+    el('p', '此码仅授权本账号的文件访问，不能用于登录管理员后台。'),
+  )
+}
 $('close').onclick = () => document.querySelector('dialog').close()
 $('refresh').onclick = refresh
 $('search').oninput = () => {
@@ -868,7 +1122,91 @@ document.ondrop = (e) => {
   document.ondragleave()
   if (!$('drive').hidden) enqueue(e.dataTransfer.files)
 }
-refresh()
+function showSignIn() {
+  $('confirmation')?.close()
+  document.body.className = 'signing'
+  panel.hidden = true
+  panel.replaceChildren()
+  delete panel.dataset.detail
+  activePage = 'myFiles'
+  positions.clear()
+  settingsDraft = {}
+  logQuery = ''
+  $('search').value = ''
+  selected.clear()
+  selecting = false
+  mode = '文件'
+  dir = ''
+  filter = 0
+  $('rail').hidden = true
+  $('signin').hidden = false
+  $('loginTitle').textContent = client.setup ? '创建管理员账号' : '登录轻盘'
+  $('loginTip').textContent = client.setup
+    ? '首次使用，请为主网盘设置登录信息。原有文件会保留。'
+    : '登录后将根据账号权限显示可用功能。'
+  $('password').autocomplete = client.setup
+    ? 'new-password'
+    : 'current-password'
+  $('password').placeholder = client.setup ? '至少 10 位' : '输入密码'
+  $('repeatLabel').hidden = !client.setup
+  $('repeat').required = client.setup
+  $('submitAccount').textContent = client.setup ? '创建管理员并登录' : '登录'
+  $('username').focus()
+}
+$('accountForm').onsubmit = async (e) => {
+  e.preventDefault()
+  const password = $('password').value
+  $('signinError').textContent = ''
+  $('submitAccount').disabled = true
+  try {
+    if (client.setup && password !== $('repeat').value)
+      throw Error('两次输入的密码不一致')
+    await api(client.setup ? 'setup' : 'login', {
+      name: $('username').value.trim(),
+      password,
+    })
+    client.setup = false
+    $('accountForm').reset()
+    await refresh()
+  } catch (e) {
+    $('signinError').textContent = e.message
+  } finally {
+    $('submitAccount').disabled = false
+  }
+}
+async function boot() {
+  client = await api('client')
+  $('passwordLogin').hidden = !client.passwordLogin
+  if (client.desktop) {
+    const section = el('section')
+    section.id = 'panel'
+    section.hidden = true
+    panel.replaceWith(section)
+    panel = section
+    const art = $('art').cloneNode(true)
+    art.removeAttribute('id')
+    art
+      .querySelectorAll('[id]')
+      .forEach((node) => (node.id = 'login-' + node.id))
+    art
+      .querySelectorAll('[fill^="url("]')
+      .forEach((node) =>
+        node.setAttribute(
+          'fill',
+          node.getAttribute('fill').replace('url(#', 'url(#login-'),
+        ),
+      )
+    document.querySelector('.artwork').append(art)
+    if (client.setup) {
+      showSignIn()
+      return
+    }
+  }
+  await refresh()
+}
+boot().catch((e) => {
+  $('error').textContent = '无法连接轻盘服务，请重新打开应用。' + e.message
+})
 
 function input(title, value = '', type = 'text') {
   const field = el('input')
@@ -886,10 +1224,10 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000)
 }
 function tree() {
-  modal('目录树')
+  openView('目录树')
   panel.append(
     button('根目录', () => {
-      panel.close()
+      closeView()
       navigate('文件')
     }),
   )
@@ -907,7 +1245,7 @@ function tree() {
       folder.append(
         title,
         button('进入目录', () => {
-          panel.close()
+          closeView()
           navigate('文件', e.path)
         }),
       )
@@ -918,7 +1256,7 @@ function tree() {
   walk('', panel)
 }
 async function details(e) {
-  modal('文件详情')
+  openView('文件详情')
   const out = el('div')
   panel.append(out)
   out.append(
@@ -934,20 +1272,24 @@ async function details(e) {
   async function action(op, id) {
     await api(url, { op, id })
     await refresh()
-    await details(e)
+    if (out.isConnected) await details(e)
   }
   if (data.write) {
     const file = input('新版本', '', 'file')
     file.hidden = true
     file.onchange = async () => {
-      if (!file.files.length || !confirm('替换当前文件并保留原版本？')) return
+      if (
+        !file.files.length ||
+        !(await confirmAction('替换当前文件并保留原版本？'))
+      )
+        return
       try {
         const r = await fetch('/' + url, { method: 'PUT', body: file.files[0] })
         if (!r.ok) throw Error((await r.json()).error)
         await refresh()
-        await details(e)
+        if (out.isConnected) await details(e)
       } catch (err) {
-        alert(err.message)
+        notice(err.message)
       }
     }
     out.append(
@@ -963,14 +1305,15 @@ async function details(e) {
     )
     if (data.write)
       box.append(
-        button('回滚', () => {
-          if (confirm('恢复所选版本？当前内容会另存为一个版本。'))
+        button('回滚', async () => {
+          if (await confirmAction('恢复所选版本？当前内容会另存为一个版本。'))
             return action('restore', v.id)
         }),
         button(
           '永久删除此版本',
-          () => {
-            if (confirm('确认删除此版本？')) return action('delete', v.id)
+          async () => {
+            if (await confirmAction('确认删除此版本？'))
+              return action('delete', v.id)
           },
           'danger',
         ),
@@ -979,7 +1322,7 @@ async function details(e) {
   }
 }
 async function documentPreview(e) {
-  modal(e.name)
+  openView(e.name)
   const pdf = /\.pdf$/i.test(e.name)
   const container = el(pdf ? 'iframe' : 'pre')
   container.title = e.name
@@ -1002,7 +1345,7 @@ async function documentPreview(e) {
   await api('action', { op: 'recent', paths: [e.path] })
 }
 async function photoTools() {
-  modal('照片整理')
+  openView('照片整理')
   const out = el('div', '正在本地分析照片，首次处理可能较慢…')
   panel.append(out)
   const result = await api('photos')
@@ -1044,7 +1387,7 @@ async function photoTools() {
     out.append(el('p', '无法识别 ' + result.skipped.length + ' 个文件'))
 }
 function changePassword(u) {
-  modal('设置密码 · ' + u.name)
+  const target = openView('设置密码 · ' + u.name)
   const password = input('至少 10 位', '', 'password')
   panel.append(
     password,
@@ -1056,16 +1399,21 @@ function changePassword(u) {
           id: u.id,
           password: password.value,
         })
-        await admin()
+        if (u.id === data.uid) {
+          notice('密码已更新，请重新登录。')
+          location.reload()
+          return
+        }
+        if (target === panel) await admin()
       },
       'primary',
     ),
   )
 }
 $('passwordLogin').onclick = () => {
-  if (location.protocol !== 'https:')
-    return alert('请使用服务器 HTTPS 地址，或使用配对码。')
-  modal('账号密码登录')
+  if (!client.passwordLogin)
+    return notice('请使用服务器 HTTPS 地址，或使用配对码。')
+  openView('账号密码登录')
   const name = input('账号名称'),
     password = input('密码', '', 'password')
   panel.append(
@@ -1075,7 +1423,7 @@ $('passwordLogin').onclick = () => {
       '登录',
       async () => {
         await api('login', { name: name.value, password: password.value })
-        panel.close()
+        closeView()
         await refresh()
       },
       'primary',
@@ -1083,7 +1431,7 @@ $('passwordLogin').onclick = () => {
   )
 }
 async function sharing(e) {
-  modal(e ? '限时分享' : '我的分享')
+  const target = openView(e ? '限时分享' : '我的分享')
   if (e) {
     const field = input('有效小时数', '24', 'number')
     panel.append(
@@ -1102,7 +1450,7 @@ async function sharing(e) {
           })
           const text = input('分享地址', link)
           text.readOnly = true
-          panel.append(text)
+          target.append(text)
           text.select()
         },
         'primary',
@@ -1110,21 +1458,24 @@ async function sharing(e) {
     )
   } else {
     const list = await api('share', { op: 'list' })
+    if (target !== panel) return
     if (!list.length) panel.append(el('p', '暂无有效链接'))
     for (const s of list)
       panel.append(
         el('p', s.p + ' · ' + new Date(s.expires).toLocaleString() + ' 到期'),
         button('撤销链接', async () => {
           await api('share', { op: 'cancel', id: s.id })
-          await sharing()
+          if (target === panel) await sharing()
         }),
       )
   }
 }
 async function safeBox(entry) {
-  if (!data.secure) return alert('请通过 HTTPS 访问保险箱。')
+  if (!data.secure) return notice('请通过 HTTPS 访问保险箱。')
+  const origin = panel
   const { exists } = await api('vault', { op: 'status' })
-  modal(exists ? '打开私密保险箱' : '创建私密保险箱')
+  if (origin !== panel || (client.desktop && panel.hidden)) return
+  let vaultPage = openView(exists ? '打开私密保险箱' : '创建私密保险箱')
   const field = input('保险箱独立密码，至少 10 位', '', 'password')
   panel.append(
     el(
@@ -1142,7 +1493,8 @@ async function safeBox(entry) {
         if (!exists) await run('init')
         async function list() {
           const items = await run('list')
-          modal('私密保险箱')
+          if (vaultPage !== panel || panel.hidden || !panel.isConnected) return
+          vaultPage = openView('私密保险箱')
           const picker = input('直接加密上传', '', 'file')
           picker.hidden = true
           picker.onchange = async () => {
@@ -1166,10 +1518,10 @@ async function safeBox(entry) {
               if (!r.ok) throw Error((await r.json()).error)
               if (picker.isConnected) await list()
             } catch (err) {
-              alert(err.message)
+              notice(err.message)
             }
           }
-          panel.append(picker, el('p', '关闭此窗口后重新上锁。'))
+          panel.append(picker, el('p', '离开此页面后重新上锁。'))
           if (data.write)
             panel.append(
               button('直接加密上传', () => picker.click(), 'primary'),
@@ -1202,7 +1554,7 @@ async function safeBox(entry) {
                 button(
                   '移除',
                   async () => {
-                    if (confirm('永久删除此加密副本？')) {
+                    if (await confirmAction('永久删除此加密副本？')) {
                       await run('remove', item.id)
                       await list()
                     }
@@ -1215,7 +1567,7 @@ async function safeBox(entry) {
         }
         if (entry) {
           await run('seal')
-          alert('加密副本已保存。原文件仍在普通目录。')
+          notice('加密副本已保存。原文件仍在普通目录。')
         }
         await list()
       },
@@ -1223,23 +1575,27 @@ async function safeBox(entry) {
     ),
   )
 }
-function logView(items) {
-  modal('操作日志')
-  const query = input('搜索账号、操作或路径'),
+async function logView() {
+  const result = await loadPage('操作日志', 'logs', 'admin')
+  if (!result) return
+  const items = result.logs
+  const query = input('搜索账号、操作或路径', logQuery),
     out = el('div')
   const filtered = () =>
     items.filter((r) =>
       JSON.stringify(r).toLowerCase().includes(query.value.toLowerCase()),
     )
   query.oninput = () => {
+    logQuery = query.value
     out.replaceChildren(
-      ...filtered().map((l) =>
-        el(
-          'p',
-          [new Date(l.time).toLocaleString(), l.user, l.event, l.detail].join(
-            ' · ',
-          ),
-        ),
+      records(
+        ['时间', '账号', '操作', '详情'],
+        filtered().map((l) => [
+          new Date(l.time).toLocaleString(),
+          l.user,
+          l.event,
+          l.detail,
+        ]),
       ),
     )
   }
@@ -1257,38 +1613,52 @@ function logView(items) {
   )
   query.oninput()
 }
-async function transferLog() {
-  modal('传输历史')
-  const list = await api('history')
-  if (!list.length) panel.append(el('p', '暂无记录'))
-  for (const l of list)
-    panel.append(
-      el(
-        'p',
-        [
-          new Date(l.time).toLocaleString(),
-          l.event,
-          l.path,
-          size(l.bytes || 0),
-          l.state,
-        ].join(' · '),
-      ),
+function records(headings, rows) {
+  if (!rows.length)
+    return el(
+      'p',
+      activePage === 'logs' && logQuery ? '暂无匹配记录' : '暂无记录',
+      'empty',
     )
+  const table = el('table')
+  const head = table.createTHead().insertRow()
+  for (const label of headings) head.append(el('th', label))
+  const body = table.createTBody()
+  for (const values of rows) {
+    const row = body.insertRow()
+    for (const value of values) row.insertCell().textContent = value ?? '—'
+  }
+  return table
+}
+async function transferLog() {
+  const list = await loadPage('传输历史', 'myTransfers', 'history')
+  if (!list) return
+  panel.append(
+    button('刷新记录', transferLog, 'accent'),
+    records(
+      ['时间', '操作', '文件路径', '大小', '状态'],
+      list.map((l) => [
+        new Date(l.time).toLocaleString(),
+        l.event,
+        l.path,
+        size(l.bytes || 0),
+        l.state,
+      ]),
+    ),
+  )
 }
 async function dashboard() {
-  modal('服务器管理')
-  const out = el('div', '正在读取服务器状态…')
+  const d = await loadPage('运行监控', 'overview', 'ops')
+  if (!d) return
+  const out = el('div')
   panel.append(out)
-  const d = await api('ops')
-  if (!out.isConnected) return
-  out.replaceChildren()
   const meters = el('div', '', 'meters'),
     warnings = el('div')
   out.append(
     meters,
     button('账号、配额与磁盘', admin, 'primary'),
-    button('操作日志', async () => logView((await api('admin')).logs)),
-    button('维护与限速', () => maintenance(d)),
+    button('操作日志', pages.logs),
+    button('备份与限速', pages.schedule),
     warnings,
   )
   function update({ metrics: m, health, volumes, alerts }) {
@@ -1332,7 +1702,7 @@ async function dashboard() {
         ),
         button('已读', async () => {
           await api('ops', { op: 'dismiss', id: a.id })
-          await dashboard()
+          if (out.isConnected) await dashboard()
         }),
       )
   }
@@ -1350,8 +1720,11 @@ async function dashboard() {
   }
   setTimeout(poll, 5000)
 }
-function maintenance(d) {
-  modal('维护与限速')
+async function maintenance() {
+  const d = await loadPage('备份与限速', 'schedule', 'ops')
+  if (!d) return
+  const grid = el('div', '', 'settings')
+  panel.append(grid)
   const fields = {}
   for (const [k, label] of Object.entries({
     backupDir: '定时备份目录（留空关闭）',
@@ -1361,8 +1734,17 @@ function maintenance(d) {
     upload: '上传 KiB/s（0 不限）',
     download: '下载 KiB/s（0 不限）',
   })) {
-    fields[k] = input(label, d.config[k], k === 'backupDir' ? 'text' : 'number')
-    panel.append(el('p', label), fields[k])
+    fields[k] = input(
+      label,
+      settingsDraft[k] ?? d.config[k],
+      k === 'backupDir' ? 'text' : 'number',
+    )
+    fields[k].oninput = () => {
+      settingsDraft[k] = fields[k].value
+    }
+    const group = el('div')
+    group.append(el('p', label), fields[k])
+    grid.append(group)
   }
   if (d.last) panel.append(el('p', '上次备份 ' + d.last.dest))
   panel.append(
@@ -1371,7 +1753,7 @@ function maintenance(d) {
       async () => {
         if (
           +fields.trashDays.value &&
-          !confirm('到期的回收站项目将永久删除，确认启用？')
+          !(await confirmAction('到期的回收站项目将永久删除，确认启用？'))
         )
           return
         const values = Object.fromEntries(
@@ -1381,17 +1763,21 @@ function maintenance(d) {
           ]),
         )
         await api('ops', { op: 'configure', ...values })
-        await dashboard()
+        for (const [key, value] of Object.entries(values)) {
+          if (String(value) === settingsDraft[key]) delete settingsDraft[key]
+        }
+        if (grid.isConnected) notice('设置已保存')
       },
       'primary',
     ),
     button('按已保存设置立即备份', async () => {
       const result = await api('ops', { op: 'backup' })
-      alert('备份完成 ' + result.dest)
+      notice('备份完成 ' + result.dest)
     }),
   )
 }
 async function resumeDownload(e) {
+  const origin = panel
   const head = await fetch(endpoint(e.path), { method: 'HEAD' })
   const tag = head.headers.get('ETag')
   if (!head.ok || !tag) throw Error('文件暂不可用')
@@ -1416,7 +1802,7 @@ async function resumeDownload(e) {
     msg = r.querySelector('small')
   const ctl = new AbortController()
   r.append(button('暂停', () => ctl.abort()))
-  panel.close()
+  if (origin === panel) closeView()
   $('queue').append(r)
   try {
     const pieces = []

@@ -1,0 +1,27 @@
+<Window x:Class="Qing.Shell" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="轻盘" Width="1190" Height="820" MinWidth="940" MinHeight="640" WindowStartupLocation="CenterScreen" FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#192F51" Background="#F4F7FC" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+<Window.Resources>
+<Style TargetType="Button">
+<Setter Property="Margin" Value="0,4,8,4"/><Setter Property="Padding" Value="16,10"/><Setter Property="Background" Value="#EAF2FF"/><Setter Property="Foreground" Value="#1658C5"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".73"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+</Style>
+<Style TargetType="TextBox"><Setter Property="Padding" Value="10"/><Setter Property="BorderBrush" Value="#CBD9EC"/><Setter Property="Margin" Value="0,5,0,12"/></Style>
+<Style TargetType="ListBoxItem"><Setter Property="Padding" Value="18,11"/><Setter Property="Margin" Value="0,2"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="tile" CornerRadius="8" Padding="{TemplateBinding Padding}" Background="Transparent"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tile" Property="Background" Value="#F3F7FF"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="tile" Property="Background" Value="#E6F0FF"/><Setter Property="Foreground" Value="#165DDB"/><Setter Property="FontWeight" Value="Bold"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+</Window.Resources>
+<Grid>
+<Grid x:Name="Workspace" Visibility="Collapsed"><Grid.ColumnDefinitions><ColumnDefinition Width="204"/><ColumnDefinition/></Grid.ColumnDefinitions>
+<DockPanel Background="White">
+<StackPanel DockPanel.Dock="Top" Margin="26,28,12,16"><TextBlock Text="轻盘" FontSize="27" FontWeight="Bold" Foreground="#2266EF"/><TextBlock x:Name="Identity" Margin="0,14,0,0" TextWrapping="Wrap"/></StackPanel>
+<StackPanel DockPanel.Dock="Bottom" Margin="14"><Button x:Name="Stop" Content="停止服务" Foreground="#BA3340" Background="#FFF1F2"/><Button x:Name="Logout" Content="退出登录"/></StackPanel>
+<ListBox x:Name="Nav" ItemsSource="{Binding Menu}" BorderThickness="0" Margin="12,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+</DockPanel>
+<DockPanel Grid.Column="1" Margin="28,20">
+<DockPanel DockPanel.Dock="Top" Margin="0,0,0,18"><Button x:Name="Refresh" DockPanel.Dock="Right" Content="刷新"/><TextBlock x:Name="Heading" FontSize="25" FontWeight="Bold" VerticalAlignment="Center"/></DockPanel>
+<TextBlock DockPanel.Dock="Bottom" Margin="0,14,0,0" x:Name="Status" TextWrapping="Wrap" Foreground="#326B76"/>
+<Border Background="White" CornerRadius="14" Padding="20"><DockPanel x:Name="ContentArea"/></Border></DockPanel></Grid>
+<Border x:Name="Login" Width="420" Padding="42" Background="White" CornerRadius="18" VerticalAlignment="Center"><StackPanel>
+<TextBlock Text="轻盘" FontWeight="Bold" FontSize="32" Foreground="#2266EF"/><TextBlock x:Name="Welcome" FontSize="18" Margin="0,12,0,24"/>
+<TextBlock Text="账号"/><TextBox x:Name="Username"/><TextBlock Text="密码"/><PasswordBox x:Name="PasswordBox" Padding="10" Margin="0,6,0,14"/>
+<Button x:Name="Submit" Background="#2266EF" Foreground="White" IsDefault="True"/>
+<TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="#AA3232" Margin="0,10"/>
+</StackPanel></Border>
+</Grid></Window>

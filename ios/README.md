@@ -1,9 +1,9 @@
-# 轻盘 iPhone 客户端
+# 轻盘 iOS 和 iPadOS 客户端
 
-iOS 17 及以上。主应用 Drive 使用原生 SwiftUI 提供配对、传输、相册、离线和解锁功能，网盘页通过 WKWebView 使用配套服务器界面。Share 是系统分享扩展。此目录为源码，需要在 Mac 上签名。
+面向 iOS 和 iPadOS 17 及以上。Drive 使用 SwiftUI，网盘、相册、传输、离线文件和设置均为原生页面。与 macOS 共享 Library.swift。局域网默认端口为 8788。文档和音视频先缓存再用 Quick Look 或 AVKit 打开。切换账号前须完成或取消队列，切换会关闭照片自动备份。
 
 1. 在装有 Xcode 16 或更新版本的 Mac 上打开 Drive.xcodeproj。选择 PROJECT → Drive → Build Settings，搜索 DRIVE_ID，将 Debug 和 Release 都改成自己的唯一标识，例如 com.example.yourname.qingpan。
-2. 在 Drive 和 Share 两个 Target 的 Signing & Capabilities 选择同一开发团队。为两个目标启用同一 App Groups 容器，标识为 group. 加上上一步的 DRIVE_ID。检查 Group.entitlements，最终签名所用容器名应与代码生成的标识完全相同。需要有权配置 App Groups 的开发团队。
+2. 在 Drive、Share、Provider、Live 四个 Target 的 Signing & Capabilities 选择同一开发团队。为 Drive、Share、Provider 三个目标启用同一 App Groups 容器，标识为 group. 加上上一步的 DRIVE_ID。检查 Group.entitlements，最终签名所用容器名应与代码生成的标识完全相同。需要有权配置 App Groups 的开发团队。
 3. 选择 Drive scheme，连接 iPhone 并在 Xcode 运行。也可执行 `sh build.sh` 在模拟器上做无签名编译。使用已配置的签名及导出选项时，可执行 `TEAM_ID=你的团队ID DRIVE_ID=你的包名 sh build.sh /完整路径/ExportOptions.plist` 归档并导出。
 4. 连接与服务器相同的 Wi-Fi，允许本地网络访问，点击「查找局域网服务器」。核对电脑显示的地址和端口后再输入配对码。也可手动填写完整地址。使用 HTTPS 时须先正确配置信任，客户端不会跳过证书校验。
 
@@ -24,4 +24,9 @@ iOS 17 及以上。主应用 Drive 使用原生 SwiftUI 提供配对、传输、
 4. 释放空间仅针对用户手动选择的最多 20 项。要求照片库可读取、本机保留未编辑原件、各资源的备份凭据齐全，手机及服务器重新计算 SHA-256 一致。失败时整批停止。通过校验后由系统请求删除确认。启用 [iCloud 照片](https://support.apple.com/zh-cn/102179) 时删除会同步到其他设备。先用专门的测试图片和独立备份验收，不要用唯一原件测试。
 5. 在真机验证前，不将本目录视为已签名或已通过后台续传验收的发行包。Windows 上可验证项目结构与 Swift 语法，无法代替 Xcode 编译及真机安装。
 
+## 系统集成验收
 
+- 开启锁屏上传进度后在前台添加大文件，检查 Live 活动的队列数量和进度。暂停全部任务后应结束活动。
+- 长按离线文件可将独立副本复制到设备的轻盘文稿目录，也可发布到 File Provider 的“轻盘共享”。发布的副本跨账号可见，应用锁不保护这些副本。共享位置提供读取和删除副本，未挂载远端完整目录。验证删除副本后服务器原件和离线页私有副本仍可用。
+- 用 iPad 横竖屏测试搜索、多选、分享、解锁和离线页。用同一 Wi-Fi 下两台服务器测试切换账号后的缓存和备份隔离。
+- 仅充电选项控制扫描时机，不中断已进入系统传输队列的任务。相册筛选使用完整名称匹配。

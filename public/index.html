@@ -9,6 +9,64 @@
   <link rel="stylesheet" href="/style.css" />
   <script type="module" src="/app.js"></script>
   <body>
+    <section id="signin" hidden>
+      <aside>
+        <img src="/icon.png" width="66" height="66" alt="" />
+        <h1>轻盘</h1>
+        <p>照片与文件，存放在自己的电脑上。</p>
+        <div class="artwork"></div>
+        <small>Windows 客户端 · 局域网存储</small>
+      </aside>
+      <form id="accountForm">
+        <h2 id="loginTitle">登录轻盘</h2>
+        <p id="loginTip">使用管理员或普通账号登录。</p>
+        <label
+          >账号<input
+            id="username"
+            required
+            maxlength="40"
+            autocomplete="username"
+            placeholder="输入账号名称"
+        /></label>
+        <label
+          >密码<input
+            type="password"
+            id="password"
+            autocomplete="current-password"
+            required
+            maxlength="128"
+            placeholder="输入密码"
+        /></label>
+        <label id="repeatLabel" hidden
+          >确认密码<input
+            type="password"
+            id="repeat"
+            autocomplete="new-password"
+            placeholder="再次输入密码"
+        /></label>
+        <div id="signinError" role="alert"></div>
+        <button class="primary" id="submitAccount">登录</button>
+      </form>
+    </section>
+    <aside id="rail" hidden>
+      <div class="brand">
+        <img src="/icon.png" width="36" height="36" alt="" />轻盘
+      </div>
+      <div id="identity"></div>
+      <small id="role"></small>
+      <h4>个人空间</h4>
+      <button id="myFiles">我的网盘</button
+      ><button id="myTransfers">传输历史</button>
+      <div id="management" hidden>
+        <h4>管理员</h4>
+        <button id="overview">运行监控</button>
+        <button id="accounts">账号与设备</button>
+        <button id="schedule">备份与限速</button>
+        <button id="logs">操作日志</button
+        ><button id="stopService">停止服务</button>
+      </div>
+      <button id="signout">退出登录</button>
+    </aside>
     <header>
       <div>
         <img src="/icon.png" width="36" height="36" alt="" />轻盘
@@ -18,9 +76,10 @@
       </div>
     </header>
     <main>
+      <div id="feedback" role="status" hidden></div>
       <section id="login" hidden>
         <h1>连接轻盘</h1>
-        <p>在服务器上打开轻盘，点击「连接手机」查看配对码。</p>
+        <p>请在 Windows 版轻盘中获取自己的配对码。</p>
         <form>
           <input
             id="code"
@@ -180,7 +239,7 @@
         <strong id="url"></strong>
         <p>也可以在局域网中查找服务器，核对地址后输入配对码。</p>
         <b id="pin"></b>
-        <p>此码允许读写主账号文件。家庭成员可在「我的」中建立独立账号。</p>
+        <p>此码仅授权本账号的文件访问，不能用于登录管理员后台。</p>
       </dialog>
       <dialog id="panel"></dialog>
     </main>

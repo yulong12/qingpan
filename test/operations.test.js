@@ -84,6 +84,9 @@ test('HTTPS 证书、回环访问及未认证局域网访问', async (t) => {
     })
   await once(server.stdout, 'data')
   const data = await read('https://127.0.0.1:21878')
-  assert.ok(data.code)
-  assert.equal((await read(data.url)).status, 401)
+  assert.equal(data.status, 401)
+  const endpoint = JSON.parse(
+    await readFile(path.join(root, '.desktop.json'), 'utf8'),
+  )
+  assert.equal(endpoint.url, 'https://127.0.0.1:21878')
 })

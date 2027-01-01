@@ -1,5 +1,7 @@
 import {
   users,
+  devices,
+  pin,
   check,
   table,
   hashFile,
@@ -29,18 +31,23 @@ const derive = (password, salt) =>
     p: 2,
     maxmem: 64 * 1024 * 1024,
   })
-export async function setPassword(id, password) {
-  const user = users.get(id)
+export async function passwordHash(password) {
   check(
-    user &&
-      typeof password === 'string' &&
+    typeof password === 'string' &&
       password.length >= 10 &&
       password.length <= 128,
     '密码长度为 10 至 128 位',
   )
   const salt = randomBytes(16).toString('hex')
   const digest = (await derive(password, salt)).toString('hex')
-  users.set(id, { ...user, password: { salt, digest } })
+  return { salt, digest }
+}
+export async function setPassword(id, password) {
+  const hash = await passwordHash(password)
+  const user = users.get(id)
+  check(user)
+  users.set(id, { ...user, password: hash, code: pin() })
+  for (const d of devices.all()) if (d.user === id) devices.del(d.id)
   audit(user, '设置账号密码')
 }
 export async function login({ name, password }) {

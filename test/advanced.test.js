@@ -1,3 +1,4 @@
+import { desktop } from './desktop-helper.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -29,6 +30,11 @@ test('媒体缓存、文档、版本、分享、加密、配额、迁移及备�
   })
   await once(child.stdout, 'data')
   const root = 'http://127.0.0.1:' + port
+  let app = await desktop(storage)
+  const fetch = (url, options) =>
+    url.startsWith(root + '/')
+      ? app.fetch(url, options)
+      : globalThis.fetch(url, options)
   const json = async (route, data, status = 200) => {
     const r = await fetch(
       root + route,
@@ -108,6 +114,7 @@ test('媒体缓存、文档、版本、分享、加密、配额、迁移及备�
   assert.equal((await fetch(link)).status, 404)
   const password = 'sample-test-credential'
   await json('/admin', { op: 'password', id: 'owner', password })
+  app = await desktop(storage, password)
   await json('/login', { name: user.user, password: 'wrong' }, 401)
   assert.ok((await json('/login', { name: user.user, password })).token)
   assert.ok(!(await json('/admin')).users[0].password)
@@ -194,19 +201,20 @@ test('媒体缓存、文档、版本、分享、加密、配额、迁移及备�
     args: ['--no-proxy-server'],
   })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 375, height: 810 } })
+  const page = await browser.newPage({ viewport: { width: 1200, height: 830 } })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.setDefaultTimeout(10000)
+  await page.setExtraHTTPHeaders(app.headers)
   await page.goto(root)
   await page.getByText('网格', { exact: true }).click()
   await page.waitForSelector('.tiles .row')
   await page.getByText('目录树', { exact: true }).click()
-  await page.waitForSelector('dialog summary')
+  await page.waitForSelector('section#panel summary')
   await page.keyboard.press('Escape')
   await page.getByText('A.heic', { exact: true }).click()
   await page.waitForFunction(
-    () => document.querySelector('dialog img')?.naturalWidth > 0,
+    () => document.querySelector('section#panel img')?.naturalWidth > 0,
   )
   await page.keyboard.press('Escape')
   await page.click('#rows .row:has-text("other.txt") button')
@@ -214,7 +222,7 @@ test('媒体缓存、文档、版本、分享、加密、配额、迁移及备�
   await page.getByText('断点下载', { exact: true }).click()
   const dl = await ready
   assert.equal(await fs.readFile(await dl.path(), 'utf8'), 'new')
-  await page.click('#manager')
+  await page.click('#overview')
   await page.waitForSelector('.meters strong', { timeout: 30000 })
   assert.ok(
     await page.evaluate(
@@ -223,7 +231,7 @@ test('媒体缓存、文档、版本、分享、加密、配额、迁移及备�
   )
   if (process.env.VISUAL) {
     await page.screenshot({ path: 'manage.png' })
-    await page.keyboard.press('Escape')
+    await page.click('#myFiles')
     await page.screenshot({ path: 'grid.png' })
   }
   assert.deepEqual(errors, [])
