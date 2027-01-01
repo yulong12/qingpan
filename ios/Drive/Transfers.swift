@@ -276,19 +276,29 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
         guard permission == .authorized || permission == .limited else { message = "请在系统设置中允许访问照片"; return }
         UIDevice.current.isBatteryMonitoringEnabled = true
         let charging = defaults.bool(forKey:"onlyCharging")
-        let album = defaults.string(forKey:"albumFilter") ?? ""
+        let start = defaults.integer(forKey:"scanStart"), end = defaults.integer(forKey:"scanEnd")
+        let hour = Calendar.current.component(.hour,from:Date())
+        if start != end && !(start < end ? hour >= start && hour < end : hour >= start || hour < end) { return }
+        func values(_ key:String) -> Set<String> {
+            let parts = (defaults.string(forKey:key) ?? "").components(separatedBy:CharacterSet(charactersIn:",，"))
+            return Set(parts.map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+        let albums = values("albumFilter")
+        let excluded = Set(values("scanExclude").map { $0.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) })
+        let maximum = defaults.integer(forKey:"scanMiB")
         let assets = PHAsset.fetchAssets(with: nil as PHFetchOptions?)
         for index in 0..<assets.count {
             if Task.isCancelled || (index % 40 == 0 && owner != account) || !wifi || !defaults.bool(forKey:"backup") { return }
             if charging && ![UIDevice.BatteryState.charging,.full].contains(UIDevice.current.batteryState) { message = "等待充电后继续扫描"; return }
             let asset = assets.object(at: index)
-            if !album.isEmpty {
+            if !albums.isEmpty {
                 let groups = PHAssetCollection.fetchAssetCollectionsContaining(asset,with:.album,options:nil)
-                if !(0..<groups.count).contains(where:{ groups.object(at:$0).localizedTitle == album }) { continue }
+                if !(0..<groups.count).contains(where:{ albums.contains(groups.object(at:$0).localizedTitle ?? "") }) { continue }
             }
             let resources = PHAssetResource.assetResources(for: asset)
             for resource in resources where [.photo,.video,.pairedVideo,.alternatePhoto].contains(resource.type) {
-                for folder in backupFolders(asset) {
+                if excluded.contains((resource.originalFilename as NSString).pathExtension.lowercased()) { continue }
+                for folder in backupFolders(asset,selected:albums) {
                 let key = receiptKey(resource,asset,folder,owner)
                 if defaults.dictionary(forKey:key) != nil || jobs.contains(where: { $0.asset == key }) { continue }
                 if jobs.count >= 12 { return }
@@ -300,6 +310,10 @@ final class Transfers: NSObject, ObservableObject, URLSessionDataDelegate {
                     options.isNetworkAccessAllowed = false
                     try await PHAssetResourceManager.default().writeData(for:resource,toFile:url,options:options)
                     guard owner == account, defaults.bool(forKey:"backup"), !Task.isCancelled else { return }
+                    if maximum > 0 {
+                        guard let bytes = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+                              Double(bytes) <= Double(maximum)*1048576 else { continue }
+                    }
                     try await add(url,dir:folder,asset:key,taken:asset.creationDate,live:asset.mediaSubtypes.contains(.photoLive) ? identifier(asset.localIdentifier+folder) : nil)
                 } catch { message = resource.originalFilename+" · "+error.localizedDescription }
                 }
@@ -368,12 +382,13 @@ extension Transfers {
         defaults.set(value,forKey:name)
         return value
     }
-    func backupFolders(_ asset:PHAsset) -> [String] {
+    func backupFolders(_ asset:PHAsset,selected:Set<String> = []) -> [String] {
         let prefix = "相册备份/" + deviceFolder + "/"
         let albums = PHAssetCollection.fetchAssetCollectionsContaining(asset, with:.album, options:nil)
         var names = Set<String>()
         for i in 0..<albums.count {
             let title = albums.object(at:i).localizedTitle ?? "未命名"
+            if !selected.isEmpty && !selected.contains(title) { continue }
             let clean = title.components(separatedBy:CharacterSet(charactersIn:"<>:\"/\\|?*").union(.controlCharacters)).joined(separator:"_")
             names.insert(prefix + "相册-" + String(clean.prefix(36)).trimmingCharacters(in:CharacterSet(charactersIn:" .")))
         }

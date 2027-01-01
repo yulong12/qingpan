@@ -2,10 +2,23 @@ name: QingPan clients
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['android/**', 'ios/**', 'macos/**', '.github/workflows/clients.yml']
+    paths: ['native/**', 'public/**', 'package-lock.json', 'android/**', 'ios/**', 'macos/**', '.github/workflows/clients.yml']
 permissions:
   contents: read
 jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: npm ci --ignore-scripts
+      - run: ./native/build.ps1 -Development
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QingPan-Windows-dev
+          path: dist/QingPan-Native-3.0-dev-Setup.exe
   android:
     runs-on: ubuntu-latest
     steps:

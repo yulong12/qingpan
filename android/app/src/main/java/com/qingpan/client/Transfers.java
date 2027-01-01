@@ -18,7 +18,10 @@ public final class Transfers extends Service {
     static synchronized List<String> ids(Context c,String owner){
         ArrayList<String> items=new ArrayList<>();
         for(String id:prefs(c,owner).getAll().keySet())if(id.startsWith("task-"))items.add(id);
-        Collections.sort(items);return items;
+        Collections.sort(items);
+        String first=prefs(c,owner).getString("priority","");
+        if(items.remove(first))items.add(0,first);
+        return items;
     }
     static JSONObject read(Context c,String owner,String id)throws JSONException{
         return new JSONObject(prefs(c,owner).getString(id,"{}"));
@@ -41,19 +44,35 @@ public final class Transfers extends Service {
     }
     Notification notice(String text,boolean ongoing){
         var open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("轻盘 · 文件传输").setContentText(text).setOngoing(ongoing).setOnlyAlertOnce(true).setContentIntent(open).build();
+        var builder=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle("轻盘 · 文件传输").setContentText(text).setOngoing(ongoing).setOnlyAlertOnce(true).setContentIntent(open);
+        String task=running;
+        if(ongoing&&!task.isEmpty()){
+            Intent pause=new Intent(this,Transfers.class).setAction("pause").setData(Uri.fromParts("qingpan",task,null));
+            var action=PendingIntent.getService(this,0,pause,PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_media_pause),"暂停当前任务",action).build());
+        }
+        return builder.build();
     }
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent intent,int flags,int startId){
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"传输任务",NotificationManager.IMPORTANCE_LOW));
         startForeground(ID,notice("准备传输",true));
+        if(intent!=null&&"pause".equals(intent.getAction())&&intent.getData()!=null){
+            String target=intent.getData().getSchemeSpecificPart();
+            if(!running.isEmpty()&&running.equals(target)){
+                try{set(this,Drive.current(this).scope(),target,"已暂停");}catch(Exception ignored){}
+            }
+        }
         pool.submit(()->{
             int done=0,failed=0;
             try{
                 Drive drive=Drive.current(this);String owner=drive.scope();var store=prefs(this,owner);
-                for(String id:ids(this,owner)){
+                var pending=ids(this,owner);
+                while(!pending.isEmpty()){
+                    String next=store.getString("priority","");
+                    String id=pending.remove(next)?next:pending.remove(0);
                     JSONObject task=read(this,owner,id);
                     if(!"排队中".equals(task.optString("state")))continue;
                     running=id;

@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application android:label="轻盘" android:icon="@drawable/icon" android:allowBackup="false" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <provider android:name="com.qingpan.client.OfflineProvider" android:authorities="com.qingpan.client.offline"
+            android:exported="true" android:permission="android.permission.MANAGE_DOCUMENTS" android:grantUriPermissions="true">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER"/></intent-filter>
+        </provider>
         <service android:name="com.qingpan.client.Transfers" android:exported="false" android:foregroundServiceType="dataSync"/>
         <service android:name="com.qingpan.client.BackupJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name="com.qingpan.client.MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">

@@ -3,7 +3,7 @@ $w="$projectRoot\windows\work\mobile";$jdk="$w\java\jdk17.0.21_1\bin";$jar="$w\p
 $tools="$w/tools/android-15"
 $env:JAVA_HOME=Split-Path $jdk
 $build=New-Item -ItemType Directory "$w/build-$([Guid]::NewGuid().ToString('N'))"
-$manifest=(Get-Content "$src/AndroidManifest.xml" -Encoding utf8 -Raw).Replace('<manifest ','<manifest package="com.qingpan.visual" android:versionCode="3" android:versionName="2.1" ')
+$manifest=(Get-Content "$src/AndroidManifest.xml" -Encoding utf8 -Raw).Replace("com.qingpan.client.offline","com.qingpan.visual.offline").Replace('<manifest ','<manifest package="com.qingpan.visual" android:versionCode="4" android:versionName="3.0-dev" ')
 $manifest=$manifest.Replace('<application ','<instrumentation android:name="com.qingpan.client.VisualTest" android:targetPackage="com.qingpan.visual"/><application android:testOnly="true" ')
 $manifest=$manifest -replace 'android:label="[^"]+"','android:label="QingPan Visual QA"'
 $manifest|Set-Content -Encoding utf8 "$build/AndroidManifest.xml"

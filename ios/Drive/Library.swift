@@ -128,7 +128,7 @@ final class Discovery: NSObject, ObservableObject, NetServiceBrowserDelegate, Ne
 }
 
 
-struct DriveEntry: Decodable, Identifiable {
+struct DriveEntry: Codable, Identifiable {
     let recent,time,taken:Int64?
     let path, name: String
     let dir: Bool
@@ -140,7 +140,7 @@ struct DriveEntry: Decodable, Identifiable {
     var id:String { trashID ?? path }
     var key:String { id }
 }
-struct LibrarySnapshot: Decodable {
+struct LibrarySnapshot: Codable {
     let entries, trash: [DriveEntry]
     let write: Bool
     let user: String
@@ -188,6 +188,74 @@ struct DriveAPI {
     }
 }
 
+private struct CachedLibrary:Codable {
+    let revision:String
+    let snapshot:LibrarySnapshot
+}
+private struct LibraryPage:Decodable {
+    let revision,next:String
+    let reset:Bool
+    let removed,removedTrash:[String]
+}
+extension DriveAPI {
+    // The cache is a delta base only. Never show a previous pairing before authorization.
+    func library() async throws -> LibrarySnapshot {
+        let location = cache.appending(path:"library-v3.json")
+        let decoder = JSONDecoder()
+        let previous = try? decoder.decode(CachedLibrary.self,from:Data(contentsOf:location))
+        struct Header:Decodable { let restart:Bool?;let revision:String? }
+        for _ in 0..<2 {
+            var args = [URLQueryItem(name:"deep",value:"1"),URLQueryItem(name:"sync",value:"1"),
+                        URLQueryItem(name:"limit",value:"256"),URLQueryItem(name:"since",value:previous?.revision ?? "")]
+            var entries:[String:DriveEntry] = [:],trash:[String:DriveEntry] = [:]
+            var cursors = Set<String>()
+            var first:LibraryPage?
+            while true {
+                try Task.checkCancellation()
+                let data = try await send("files",query:args)
+                let header = try decoder.decode(Header.self,from:data)
+                if header.restart == true {break}
+                let page = try decoder.decode(LibrarySnapshot.self,from:data)
+                if header.revision == nil && first == nil {return page}
+                let info = try decoder.decode(LibraryPage.self,from:data)
+                guard !info.revision.isEmpty else {throw URLError(.badServerResponse)}
+                if let first {
+                    guard first.revision == info.revision && first.reset == info.reset else {throw URLError(.badServerResponse)}
+                } else {
+                    first = info
+                    if !info.reset {
+                        guard let previous else {throw URLError(.badServerResponse)}
+                        if previous.revision == info.revision && info.next.isEmpty &&
+                           page.entries.isEmpty && page.trash.isEmpty && info.removed.isEmpty && info.removedTrash.isEmpty {
+                            return LibrarySnapshot(entries:previous.snapshot.entries,trash:previous.snapshot.trash,
+                                                   write:page.write,user:page.user,free:page.free)
+                        }
+                        for item in previous.snapshot.entries {entries[item.path] = item}
+                        for item in previous.snapshot.trash {trash[item.key] = item}
+                    }
+                }
+                for key in info.removed {entries.removeValue(forKey:key)}
+                for key in info.removedTrash {trash.removeValue(forKey:key)}
+                for item in page.entries {entries[item.path] = item}
+                for item in page.trash {trash[item.key] = item}
+                if info.next.isEmpty {
+                    let snapshot = LibrarySnapshot(entries:Array(entries.values),trash:Array(trash.values),
+                                                   write:page.write,user:page.user,free:page.free)
+                    try Task.checkCancellation()
+                    if let bytes = try? JSONEncoder().encode(CachedLibrary(revision:info.revision,snapshot:snapshot)) {
+                        try? FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
+                        try? bytes.write(to:location,options:.atomic)
+                    }
+                    return snapshot
+                }
+                guard cursors.insert(info.next).inserted else {throw URLError(.badServerResponse)}
+                args = [URLQueryItem(name:"sync",value:"1"),URLQueryItem(name:"cursor",value:info.next)]
+            }
+        }
+        throw RequestFailure(text:"文件列表已过期，请重新刷新")
+    }
+}
+
 struct LibraryView: View {
     let base: URL
     let token: String
@@ -195,6 +263,7 @@ struct LibraryView: View {
     let upload: (String)->Void
     let download: (DriveEntry,Bool)->Void
     let expired: ()->Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var snapshot: LibrarySnapshot?
     @State private var folder = ""
     @State private var section = 0
@@ -229,6 +298,11 @@ struct LibraryView: View {
             }
         }
         return items.sorted { a,b in
+            if section == 1 && order == 0 {
+                let lhs = (a.taken ?? 0) > 0 ? a.taken : a.time
+                let rhs = (b.taken ?? 0) > 0 ? b.taken : b.time
+                if lhs != rhs { return (lhs ?? 0) > (rhs ?? 0) }
+            }
             if section == 4 { return (a.recent ?? 0) > (b.recent ?? 0) }
             if a.dir != b.dir { return a.dir }
             if order == 1 { return a.name.localizedStandardCompare(b.name) == .orderedAscending }
@@ -240,9 +314,8 @@ struct LibraryView: View {
         serial += 1
         let ticket = serial
         do {
-            let data = try await api.send("files",query:[URLQueryItem(name:"deep",value:"1")])
+            let result = try await api.library()
             guard serial == ticket, !Task.isCancelled else { return }
-            let result = try JSONDecoder().decode(LibrarySnapshot.self,from:data)
             snapshot = result
             if !result.entries.contains(where:{$0.dir && $0.path == folder}) { folder = "" }
             error = ""
@@ -272,6 +345,7 @@ struct LibraryView: View {
     @ViewBuilder func actions(_ entry:DriveEntry) -> some View {
         if section != 3 {
             Button(entry.dir ? "下载 ZIP" : "下载") { download(entry,false) }
+            if entry.dir { Button("离线保存目录 ZIP") { download(entry,true) } }
             if !entry.dir {
                 Button("保存到离线文件") { download(entry,true) }
                 Button("版本与分享") { selected = entry; tool = "版本与分享" }
@@ -365,6 +439,14 @@ struct LibraryView: View {
                 batch
                 files
                 if let s = snapshot {
+                    DisclosureGroup("文件统计 · \(s.entries.count) 项") {
+                        ForEach(1...4,id:\.self) { type in
+                            let group = s.entries.filter { !$0.dir && $0.kind == type }
+                            let bytes = group.reduce(Int64(0)) { $0 + $1.size }
+                            LabeledContent(["图片","视频","音频","其他"][type-1],
+                                value:"\(group.count) 项 · " + ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file))
+                        }
+                    }.font(.caption)
                     Text("\(s.user)    ·    可用空间 " + ByteCountFormatter.string(fromByteCount:s.free,countStyle:.file)).font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -402,7 +484,21 @@ struct LibraryView: View {
                     }.padding(32)
                 } else { LibraryTools(api:api,title:tool,entry:selected,writable:snapshot?.write == true) }
             }
-            .task(id:revision) { await refresh() }
+            .task(id:revision) {
+                struct Change: Decodable { let stamp:String }
+                func stamp() async throws -> String {
+                    let data = try await api.send("changes")
+                    return try JSONDecoder().decode(Change.self,from:data).stamp
+                }
+                var last = try? await stamp()
+                await refresh()
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for:.seconds(8)) } catch { return }
+                    guard scenePhase == .active, let current = try? await stamp(), current != last else { continue }
+                    await refresh()
+                    if error.isEmpty { last = current }
+                }
+            }
         }
     }
 }
@@ -535,9 +631,18 @@ struct NativePreview:View {
         .task(id:file.path) {
             error = ""
             do {
-                let url = try await api.local(file)
+                let url: URL
+                if (file.kind == 2 || file.kind == 3),
+                   let data = try? await api.send("stream", ["path":file.path]),
+                   let reply = try? JSONDecoder().decode([String:String].self,from:data),
+                   let ticket = reply["ticket"], ticket.count == 64, ticket.allSatisfy({ $0.isHexDigit }) {
+                    url = api.base.appendingPathComponent("stream").appendingPathComponent(ticket)
+                } else {
+                    url = try await api.local(file)
+                    try Task.checkCancellation()
+                    local = url
+                }
                 try Task.checkCancellation()
-                local = url
                 if file.kind == 1 {image = PlatformImage(contentsOfFile:url.path)}
                 if file.kind == 2 || file.kind == 3 {
                     let p = AVPlayer(url:url)
@@ -562,6 +667,8 @@ struct LibraryTools:View {
     @State private var records:[Record] = []
     @State private var message = ""
     @State private var pin = ""
+    @State private var sharePin = ""
+    @State private var maximum = 0
     @State private var hours = 24
     @State private var link = ""
     @State private var quick:URL?
@@ -581,7 +688,7 @@ struct LibraryTools:View {
             case "版本与分享":
                 guard let entry else {return}
                 if op=="create" {
-                    let reply = try await api.send("share",["op":"create","p":entry.path,"hours":hours])
+                    let reply = try await api.send(sharePin.isEmpty && maximum == 0 ? "share":"share/limited",["op":"create","p":entry.path,"hours":hours,"pin":sharePin,"maximum":maximum])
                     link = try JSONDecoder().decode([String:String].self,from:reply)["link"] ?? ""
                 } else if op=="extract" {
                     _ = try await api.send("extract",[:],query:args)
@@ -643,6 +750,8 @@ struct LibraryTools:View {
             if writable {action("首次创建","init");if entry != nil {action("加密复制","seal")}}
         } else if title=="版本与分享" && writable {
             Stepper("有效期 \(hours) 小时",value:$hours,in:1...168)
+            SecureField("六位数字提取码（可选）",text:$sharePin)
+            Stepper(maximum == 0 ? "不限下载次数" : "最多下载 \(maximum) 次",value:$maximum,in:0...100)
             action("生成局域网分享链接","create")
             if !link.isEmpty { Text(link).textSelection(.enabled);ShareLink(item:link) }
             action("保存当前版本","save")
@@ -675,7 +784,7 @@ struct LibraryTools:View {
         }.frame(minWidth:310,minHeight:400)
         .quickLookPreview($quick)
         .task{await run()}
-        .onDisappear{pin = "";if let secret {try? FileManager.default.removeItem(at:secret)}}
+        .onDisappear{pin = "";sharePin = "";if let secret {try? FileManager.default.removeItem(at:secret)}}
         .confirmationDialog("确认执行此操作？",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending = nil}}),titleVisibility:.visible){
             Button("确认",role:.destructive){if let op = pending {Task{await run(op,pendingID)}}}
         }

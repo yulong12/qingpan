@@ -101,7 +101,7 @@ public partial class Shell : Window
             {
                 case "我的网盘": case "我的相册": case "我的收藏": case "最近使用": case "回收站": Files(); break;
                 case "私密保险箱": Vault(); break;
-                case "我的分享": var shares = Form(); shares.Children.Add(Text("有效链接", 19)); foreach (var v in db.All("shares").Where(v => v.S("user") == uid && v.N("expires") > Now)) { shares.Children.Add(Text(v.S("p") + "   到期 " + DateTimeOffset.FromUnixTimeMilliseconds(v.N("expires")).LocalDateTime)); shares.Children.Add(Btn("撤销分享", () => { db.Del("shares", v.S("id")); Render(); })); } break;
+                case "我的分享": var shares = Form(); shares.Children.Add(Text("有效链接", 19)); foreach (var v in db.All("shares").Where(v => v.S("user") == uid && v.N("expires") > Now)) { shares.Children.Add(Text(v.S("p") + "   下载 " + v.N("downloads") + (v.N("maximum")>0?"/"+v.N("maximum"):"") + (v["password"]!=null?" · 需提取码":"") + "   到期 " + DateTimeOffset.FromUnixTimeMilliseconds(v.N("expires")).LocalDateTime)); shares.Children.Add(Btn("撤销分享", () => { db.Del("shares", v.S("id")); Render(); })); } break;
                 case "连接手机": var link = Form(); link.Children.Add(Text("在同一局域网的 iPhone 上输入服务器地址")); link.Children.Add(Text(lan.Url, 24)); link.Children.Add(Text("本账号配对码")); link.Children.Add(Text(user.S("code"), 32)); link.Children.Add(Btn("更换配对码", () => { user["code"] = Pin(); db.Put("users", uid, user); Render(); })); break;
                 case "传输列表":
                 case "操作日志":
@@ -170,7 +170,13 @@ public partial class Shell : Window
         var panel = Form(); panel.Children.Add(Text(p, 18)); panel.Children.Add(Btn("返回", Render));
         var dest = Field(panel, "目标文件夹相对路径（留空为根目录）"); foreach (var op in new[] { "move", "copy" }) panel.Children.Add(Btn(op == "move" ? "移动到" : "复制到", () => { db.Action(user, op, p, target: dest.Text); Render(); }));
         if (Directory.Exists(Safe(db.Folder(user), p))) return; if (p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) panel.Children.Add(TaskBtn("解压到当前目录", async () => { var saved = await Task.Run(() => Documents.Extract(db, user, p)); Render(); Status.Text = "已解压到 " + saved; }));
-        panel.Children.Add(TaskBtn("生成 24 小时局域网分享链接", async () => { var link = lan.Url + await Task.Run(() => db.Share(user, p, 24)); var box = Field(panel, "链接", link); box.IsReadOnly = true; box.SelectAll(); Status.Text = "链接已生成"; }));
+        panel.Children.Add(Text("分享提取码 · 六位数字，可留空"));
+        var sharePin = new PasswordBox { Padding = new Thickness(10), MaxLength=6 }; panel.Children.Add(sharePin);
+        var shareLimit = Field(panel,"下载次数上限 · 0 表示不限","0");
+        panel.Children.Add(TaskBtn("生成 24 小时局域网分享链接", async () => {
+            var pin = sharePin.Password;
+            Require(int.TryParse(shareLimit.Text,out var maximum) && maximum is >=0 and <=10000,"下载次数应在 0 到 10000 之间");
+            var link = lan.Url + await Task.Run(() => db.Share(user, p, 24,pin,maximum)); var box = Field(panel, "链接", link); box.IsReadOnly = true; box.SelectAll(); Status.Text = "链接已生成"; }));
         panel.Children.Add(Btn("加密复制到保险箱", () => Vault(p)));
         panel.Children.Add(TaskBtn("保存当前版本", async () => { await Task.Run(() => db.Version(user, p, "save")); More(p); Status.Text = "已保存"; }));
         foreach (var v in db.All("versions:" + uid).Where(x => x.S("path") == p))

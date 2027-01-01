@@ -3,18 +3,35 @@ namespace Qing;
 
 static class Extras
 {
-    public static string Share(this Store db, J u, string path, long hours)
+    public static string Share(this Store db, J u, string path, long hours, string pin = "", long maximum = 0)
     {
         Require(u.B("write") && hours >= 1 && hours <= 168);
         var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24)); var id = Hash(Encoding.UTF8.GetBytes(code));
-        db.Put("shares", id, new J { ["id"] = id, ["user"] = u.S("id"), ["p"] = path, ["hash"] = Digest(Safe(db.Folder(u), path)), ["expires"] = Now + hours * 3600000 });
+        Require(maximum is >= 0 and <= 10000 && (pin == "" || System.Text.RegularExpressions.Regex.IsMatch(pin, @"\A[0-9]{6}\z")), "请输入六位数字提取码或留空");
+        db.Put("shares", id, new J { ["password"] = pin=="" ? null : Password("share:"+pin), ["maximum"]=maximum, ["downloads"]=0, ["id"] = id, ["user"] = u.S("id"), ["p"] = path, ["hash"] = Digest(Safe(db.Folder(u), path)), ["expires"] = Now + hours * 3600000 });
         db.Log(u, "生成限时分享", path); return "/shared/" + code;
     }
-    public static string Shared(this Store db, string code)
+    public static string Shared(this Store db, string code, string pin = "")
     {
         var v = db.Get("shares", Hash(Encoding.UTF8.GetBytes(code))) ?? throw new Exception();
         var u = db.Get("users", v.S("user")) ?? throw new Exception(); Require(!u.B("disabled") && u.B("write") && v.N("expires") > Now, "链接已失效");
-        var f = Safe(db.Folder(u), v.S("p")); Require(v.S("hash") == Digest(f), "内容已变化"); db.Log(u, "分享下载", v.S("p")); return f;
+        Require(v.N("maximum")==0 || v.N("downloads")<v.N("maximum"),"下载次数已用完");
+        if(v["password"] != null)
+        {
+            Require(v.N("blocked")<=Now,"请稍后重试");
+            if(pin.Length!=6 || !Match(v,"share:"+pin))
+            {
+                v["attempts"]=v.N("attempts")+1;
+                if(v.N("attempts")>=5){v["blocked"]=Now+60000;v["attempts"]=0;}
+                db.Put("shares",v.S("id"),v);
+                throw new Exception("提取码错误");
+            }
+            v["attempts"]=0;
+        }
+        var f = Safe(db.Folder(u), v.S("p")); Require(v.S("hash") == Digest(f), "内容已变化");
+        v["downloads"]=v.N("downloads")+1;
+        db.Put("shares",v.S("id"),v);
+        db.Log(u, "分享下载", v.S("p")); return f;
     }
     public static void Version(this Store db, J u, string path, string op, string id = "", byte[]? replacement = null)
     {

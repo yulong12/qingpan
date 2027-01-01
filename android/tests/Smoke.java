@@ -14,7 +14,13 @@ class Smoke{
   try{
    Files.write(tmp.toPath(),bytes);
    byte[] hash=MessageDigest.getInstance("SHA-256").digest(bytes);
-   var job=d.sendFile(tmp,name,"",hash,m->{});
+   var start=d.post("begin",new JSONObject().put("name",name).put("dir","").put("size",bytes.length).put("hash",HexFormat.of().formatHex(hash)));
+   d.request("PUT","chunk?id="+start.getString("id")+"&offset=0",Arrays.copyOf(bytes,524288),null);
+   var job=d.sendStream(new ByteArrayInputStream(bytes){
+     @Override public long skip(long length){return 0;}
+   },bytes.length,name,"",hash,m->{},false);
+   if(!d.post("verify",new JSONObject().put("path",name).put("hash",HexFormat.of().formatHex(hash))).getBoolean("verified"))throw new AssertionError();
+   System.out.println("PASS non-seekable resume and backup digest");
    if(!job.getString("path").equals(name))throw new AssertionError();
    if(!d.sendFile(tmp,name,"",hash,m->{}).getBoolean("duplicate"))throw new AssertionError();
    var c=d.connect("GET","file?name="+URLEncoder.encode(name,"UTF-8"),null,null);
@@ -28,6 +34,10 @@ class Smoke{
     List<String> updates=new ArrayList<>();
     File result=d.fetchTo(cache.toFile(),name,false,updates::add);
     if(updates.size()!=2||!Arrays.equals(Files.readAllBytes(result.toPath()),bytes))throw new AssertionError("resume mismatch");
+    d.verifyCopy(result,name);
+    Files.write(result.toPath(),new byte[]{1,2,3});
+    try{d.verifyCopy(result,name);throw new AssertionError("corruption missed");}catch(IOException expected){if(result.exists())throw expected;}
+    System.out.println("PASS corrupted download rejected");
     System.out.println("PASS paused at 2097152 and resumed using two HTTP ranges");
    }finally{for(File f:cache.toFile().listFiles())f.delete();Files.delete(cache);}
    System.out.println("PASS Android Java transport, address checks, pair, 2 chunks, duplicate, download "+bytes.length);

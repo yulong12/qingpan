@@ -38,3 +38,32 @@ $p.ExitCode
 - 安装包的 --verify 使用独立临时库，涵盖账号、配对、传输、回收站、版本、保险箱、分享、备份、迁移、图片、文档与 ZIP 测试。
 - 实际部署后通过本机独立 Linux 容器连接 192.168.1.6:8788，完成 8667121 字节文件的上传、8 MiB 偏移恢复、校验、重复检测、完整下载及区间读取。手机尺寸 Chromium 通过配对、图片上传、相册缩略图及预览。上述测试未覆盖实体 iPhone、外部 Wi-Fi 入站、Bonjour 发现、iOS 后台调度和 HTTPS 信任。
 - 若实体手机无法连接且确认 Windows 防火墙阻止入站，可在管理员 PowerShell 中运行本目录下的 allow-wifi.ps1。只适用于本次安装的 WLAN 2、192.168.1.6 和 192.168.1.0/24，且只允许原生程序的 TCP 8788。使用 -Remove 参数撤销该规则。
+
+## 3.0 开发版文件列表协议
+
+客户端首次读取 `GET /files?deep=1&sync=1&limit=256`。后续刷新附加 `since`，值为上次完整合并的 `revision`。旧客户端继续使用原始 /files，新客户端收到没有 revision 的普通列表时按旧版处理。
+
+- 单页默认 256 条，允许 1 到 512 条。entries 和 trash 表示新增或更新，removed 是删除的文件路径，removedTrash 是移除的回收站 ID。
+- reset 为真时从空索引开始。next 非空时请求 `/files?sync=1&cursor=...`。分页期间 revision 和 reset 必须一致，直到 next 为空才可提交本次结果。
+- 游标绑定账号与配对设备，最长有效五分钟。返回 restart 时放弃本次更新，从上一个完整版本重试。服务进程最多保留八个账号的最近快照和十六个未完成的分页批次。服务重启或版本不匹配时自动全量重建。
+- Android 使用按配对隔离的 SQLite 索引和事务回滚。iOS 和 macOS 使用按配对隔离的可重建磁盘缓存。缓存不能替代授权，只有服务端确认登录有效才会展示内容。
+- 当前只减少了网络传输和元数据查询次数。每次开始刷新仍要扫描服务端文件目录，客户端也会等全部分页合并完再展示列表。下一步是按目录加载、变更日志和索引查询。
+
+### 回归测试
+
+运行 Windows 原生程序的 `--verify` 模式，在临时目录验证跨设备访问、分页期间的增删、断点失效、回收站同步以及 1,002 项的分页和单文件修改。Android 的索引测试使用独立视觉测试 APK，在项目根目录执行以下命令。
+
+```powershell
+& ./android/tests/visual/build.ps1
+$adb = "./windows/work/mobile/sdk/platform-tools/adb.exe"
+& $adb -s emulator-5580 install --no-incremental -r -t ./windows/work/mobile/visual.apk
+& $adb -s emulator-5580 shell am instrument -w -r -e mode index com.qingpan.visual/com.qingpan.client.VisualTest
+```
+
+### 3.0 开发接口
+
+- GET /files?sync=1&dir= 返回根目录直属项目，dir 传入相对路径时只取该目录直属项目。各目录与全盘的 revision 独立。
+- GET /changes 需要配对，返回协议号和账号变化标记。客户端在前台比较标记，变化后重新请求增量。标记不可用作分页 revision。
+- POST /stream 传入 path，返回仅限当前文件的播放票据。GET 或 HEAD /stream/{ticket} 支持 Range。票据最长四小时，设备撤销、账号禁用、文件长度或时间变化后拒绝访问。持有链接即可读取，勿记录或转发。
+- POST /share/limited 使用与 /share 相同的创建字段，可附加 pin 和 maximum。提取码为六位数字，最大次数为 1 至 10000 或 0 表示不限。输入错误五次后等待一分钟。下载在授权通过后计数。
+- [开发版验收记录](../QINGPAN-3.0.md)

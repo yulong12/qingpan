@@ -121,6 +121,18 @@ public final class MainActivity extends Activity {
         }
         super.onCreate(state);
         try{
+            var shortcuts=getSystemService(android.content.pm.ShortcutManager.class);
+            var links=new java.util.ArrayList<android.content.pm.ShortcutInfo>();
+            String[] ids={"upload","album","tasks","offline"};
+            String[] labels={"上传文件","我的相册","传输中心","离线文件"};
+            for(int i=0;i<Math.min(ids.length,shortcuts.getMaxShortcutCountPerActivity());i++){
+                var intent=new Intent(this,MainActivity.class).setAction(getPackageName()+"."+ids[i]);
+                links.add(new android.content.pm.ShortcutInfo.Builder(this,ids[i]).setShortLabel(labels[i])
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(this,getApplicationInfo().icon)).setIntent(intent).build());
+            }
+            if(!shortcuts.isRateLimitingActive())shortcuts.setDynamicShortcuts(links);
+        }catch(RuntimeException ignored){}
+        try{
             String saved=Drive.session(this,null);
             if(!saved.isEmpty()){
                 JSONObject auth=new JSONObject(saved);
@@ -218,7 +230,10 @@ public final class MainActivity extends Activity {
     }
     void forget(){
         try{Drive.session(this,"");}catch(Exception ignored){}
-        if(!owner.isEmpty()){getSharedPreferences("cards",0).edit().remove(owner).commit();Transfers.prefs(this,owner).edit().remove("tree").apply();}
+        OfflineProvider.changed(this);
+        lastStamp="";getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        if(!owner.isEmpty())deleteDatabase(FileIndex.filename(owner));
+        if(!owner.isEmpty()){getSharedPreferences("cards",0).edit().remove(owner).commit();Transfers.prefs(this,owner).edit().remove("tree").remove("backupRoots").apply();}
         selected.clear();pictures.evictAll();selecting=false;owner="";drive=null;snapshot=null;folder=query="";section=0;visible.clear();login();
     }
     void confirm(String title,Runnable action){
@@ -286,9 +301,36 @@ public final class MainActivity extends Activity {
     }
     void parent(){int i=folder.lastIndexOf('/');folder=i<0?"":folder.substring(0,i);query="";home();}
     @Override public void onBackPressed(){if(subpage){stopVideo();home();return;}if(!busy&&section==0&&!folder.isEmpty())parent();else super.onBackPressed();}
+    private final android.os.Handler updates=new android.os.Handler(android.os.Looper.getMainLooper());
+    private String lastStamp="";
+    private boolean checking;
+    private final Runnable checkChanges=new Runnable(){
+        public void run(){
+            updates.postDelayed(this,8000);
+            Drive client=drive;
+            if(client==null||snapshot==null||subpage||busy||selecting||checking||!hasWindowFocus())return;
+            checking=true;String previous=lastStamp;
+            io.execute(()->{
+                try{
+                    String stamp=client.request("GET","changes",null,null).optString("stamp");
+                    if(stamp.isEmpty()||previous.equals(stamp))return;
+                    JSONObject result;
+                    try(var index=new FileIndex(getApplicationContext(),client.scope())){result=index.refresh(client);}
+                    runOnUiThread(()->{
+                        if(client!=drive||subpage||busy||selecting||isDestroyed())return;
+                        lastStamp=stamp;snapshot=result;
+                        int pos=files.getFirstVisiblePosition();render();files.setSelection(pos);
+                    });
+                }catch(Exception ignored){}finally{updates.post(()->checking=false);}
+            });
+        }
+    };
+    @Override protected void onStart(){super.onStart();updates.postDelayed(checkChanges,8000);}
+    @Override protected void onStop(){updates.removeCallbacks(checkChanges);super.onStop();}
     void refresh(){work(()->load(drive));}
     void load(Drive client)throws Exception{
-        var data=client.request("GET","files?deep",null,null);
+        JSONObject data;
+        try(var index=new FileIndex(getApplicationContext(),client.scope())){data=index.refresh(client);}
         runOnUiThread(()->{if(drive==client){snapshot=data;home();receiveShared();}});
     }
     void render(){
@@ -305,6 +347,7 @@ public final class MainActivity extends Activity {
             visible.add(row);names.add((row.optBoolean("dir")?"▣  ":"")+(row.optBoolean("star")?"★  ":"")+name);
         }
         visible.sort((x,y)->{
+            if(section==1&&order==0)return Long.compare(photoTime(y),photoTime(x));
             if(section==4)return Long.compare(y.optLong("recent"),x.optLong("recent"));
             if(x.optBoolean("dir")!=y.optBoolean("dir"))return x.optBoolean("dir")?-1:1;
             if(order==1)return x.optString("name").compareToIgnoreCase(y.optString("name"));
@@ -337,6 +380,7 @@ public final class MainActivity extends Activity {
                     if(row.optString("name").toLowerCase(Locale.ROOT).endsWith(".zip"))choices.put("解压到当前目录",()->work(()->{drive.post("extract?name="+Uri.encode(row.getString("path")),new JSONObject());load(drive);}));
                 }
             }
+            if(row.optBoolean("dir"))choices.put("离线保存目录",()->confirm("下载目录中的全部文件到离线空间？",()->offline(row)));
             if(write){choices.put("移动",()->destination("move",row));choices.put("复制",()->destination("copy",row));}
             choices.put("下载到手机",()->{saving=row;boolean zip=row.optBoolean("dir");
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(zip?"application/zip":"application/octet-stream").putExtra(Intent.EXTRA_TITLE,row.optString("name")+(zip?".zip":"")),2);});
@@ -363,7 +407,10 @@ public final class MainActivity extends Activity {
             Uri tree=intent.getData();
             confirm("允许在 Wi-Fi 下每小时扫描所选目录并上传原件？",()->work(()->{
                 getContentResolver().takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                prefs().edit().putString("tree",tree.toString()).commit();
+                String primary=prefs().getString("tree",tree.toString());
+                var roots=new java.util.HashSet<>(prefs().getStringSet("backupRoots",java.util.Collections.singleton(primary)));
+                roots.add(tree.toString());
+                prefs().edit().putString("tree",primary).putStringSet("backupRoots",roots).commit();
                 BackupJob.schedule(this,prefs().getBoolean("charging",false));BackupJob.scan(this,drive);load(drive);
             }));return;
         }
@@ -428,7 +475,7 @@ public final class MainActivity extends Activity {
             boolean checked=selected.contains(row.optString(section==3?"id":"path"));
             String label=(selecting?(checked?"☑ ":"☐ "):"")+(row.optBoolean("star")?"★ ":"")+row.optString("name");
             LinearLayout captions=box(false);var title=text(label,15);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.MIDDLE);captions.addView(title);
-            String date=android.text.format.DateFormat.format("yyyy-MM-dd",row.optLong("time")).toString();
+            String date=android.text.format.DateFormat.format("yyyy-MM-dd",section==1?photoTime(row):row.optLong("time")).toString();
             var metadata=text((k==5?"目录":android.text.format.Formatter.formatShortFileSize(MainActivity.this,row.optLong("size")))+" · "+date,12);metadata.setSingleLine();metadata.setEllipsize(TextUtils.TruncateAt.END);captions.addView(metadata);
             cell.addView(captions);if(checked&&selecting)style(cell,dark?0xff2c456e:0xffdceaff);return cell;
         }
@@ -440,6 +487,33 @@ public final class MainActivity extends Activity {
     void choose(String title,String[] values,java.util.function.IntConsumer fn){
         new AlertDialog.Builder(this).setTitle(title).setItems(values,(d,i)->fn.accept(i)).show();
     }
+    long photoTime(JSONObject row){return row.optLong("taken")>0?row.optLong("taken"):row.optLong("time");}
+    void storageReport(){
+        var p=page("空间与连接");
+        p.addView(text(drive.server+" · "+(drive.server.startsWith("https:")?"HTTPS":"HTTP 未加密"),15));
+        if(snapshot==null)return;
+        var rows=snapshot.optJSONArray("entries");
+        long[] sizes=new long[5];int[] counts=new int[5];
+        for(int i=0;rows!=null&&i<rows.length();i++){
+            var item=rows.optJSONObject(i);int type=category(item);if(type==5)continue;
+            long size=item.optLong("size");counts[type]++;counts[0]++;sizes[type]+=size;sizes[0]+=size;
+        }
+        String[] labels={"网盘文件","照片","视频","音乐","文档与其他"};
+        for(int i=0;i<5;i++){
+            p.addView(text(labels[i]+" · "+counts[i]+" 项 · "+android.text.format.Formatter.formatFileSize(this,sizes[i]),16));
+            if(i>0){
+                var bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+                bar.setProgress((int)(100.0*sizes[i]/Math.max(1,sizes[0])));p.addView(bar);
+            }
+        }
+        p.addView(text("磁盘可用 "+android.text.format.Formatter.formatFileSize(this,snapshot.optLong("free")),16));
+        p.addView(button("检测服务器",false,()->work(()->{
+            long start=android.os.SystemClock.elapsedRealtime();
+            int version=drive.request("GET","changes",null,null).getInt("protocol");
+            String value="协议 "+version+" · "+(android.os.SystemClock.elapsedRealtime()-start)+" ms";
+            runOnUiThread(()->p.addView(text(value,16)));
+        })));
+    }
     void more(){
         var m=new LinkedHashMap<String,Runnable>();
         m.put("传输中心",this::tasks);m.put("传输历史",()->records(false));m.put("离线文件",this::offlineList);
@@ -449,6 +523,7 @@ public final class MainActivity extends Activity {
         m.put("筛选",()->choose("类型",new String[]{"全部","图片","视频","音频","文档与其他","目录"},n->{kind=n;render();}));
         m.put("照片整理",this::groups);m.put("我的分享",()->records(true));
         m.put("私密保险箱",()->vault(null));m.put("备份与设置",this::settings);
+        m.put("空间与连接",this::storageReport);
         m.put("切换账号或服务器",this::accounts);
         menu("轻盘",m);
     }
@@ -499,6 +574,9 @@ public final class MainActivity extends Activity {
                 var t=Transfers.read(this,owner,id);boolean active=t.getString("state").equals("排队中");
                 p.addView(text((t.getBoolean("download")?"下载 · ":"上传 · ")+t.getString("name")+"\n"+t.getString("state"),15));
                 var row=box(true);
+                add(row,button(id.equals(prefs().getString("priority",""))?"取消置顶":"置顶",false,()->{
+                    prefs().edit().putString("priority",id.equals(prefs().getString("priority",""))?"":id).apply();tasks();
+                }));
                 add(row,button(active?"暂停":"继续 / 重试",false,()->{try{Transfers.set(this,owner,id,active?"已暂停":"排队中");if(!active)Transfers.start(this);tasks();}catch(Exception e){message(e.getMessage());}}));
                 add(row,button("取消",false,()->{try{Transfers.set(this,owner,id,null);tasks();}catch(Exception e){message(e.getMessage());}}));p.addView(row);
             }catch(Exception e){message(e.getMessage());}
@@ -508,6 +586,16 @@ public final class MainActivity extends Activity {
     }
     void receiveShared(){
         Intent incoming=getIntent();if(incoming==null)return;
+        String shortcut=incoming.getAction();
+        if(shortcut!=null&&shortcut.startsWith(getPackageName()+".")){
+            setIntent(new Intent());
+            switch(shortcut.substring(getPackageName().length()+1)){
+                case "tasks":tasks();return;
+                case "offline":offlineList();return;
+                case "album":section=1;home();return;
+                case "upload":if(snapshot.optBoolean("write"))pick(false);return;
+            }
+        }
         ArrayList<Uri> list=new ArrayList<>();
         if(Intent.ACTION_SEND.equals(incoming.getAction())){
             Uri file=incoming.getParcelableExtra(Intent.EXTRA_STREAM);if(file!=null)list.add(file);
@@ -542,9 +630,19 @@ public final class MainActivity extends Activity {
         });
     }
     void share(JSONObject row){
+        var panel=page("生成限时分享");
+        var pin=field("六位数字提取码（可选）",true);
+        var max=field("下载次数上限（留空不限）",false);
+        max.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        panel.addView(pin);panel.addView(max);
+        panel.addView(button("选择有效期并分享",true,()->{
+        String key=pin.getText().toString(),limit=max.getText().toString();
+        if(!key.isEmpty()&&!key.matches("[0-9]{6}")){message("请输入六位数字提取码");return;}
+        if(!limit.isEmpty()&&(!limit.matches("[1-9][0-9]{0,4}")||Integer.parseInt(limit)>10000)){message("次数范围 1 至 10000");return;}
         choose("分享有效期",new String[]{"1 小时","24 小时","7 天"},i->work(()->{
-            String link=drive.post("share",new JSONObject().put("op","create").put("p",row.getString("path")).put("hours",new int[]{1,24,168}[i])).getString("link");
+            String link=drive.post(key.isEmpty()&&limit.isEmpty()?"share":"share/limited",new JSONObject().put("op","create").put("p",row.getString("path")).put("pin",key).put("maximum",limit.isEmpty()?0:Integer.parseInt(limit)).put("hours",new int[]{1,24,168}[i])).getString("link");
             runOnUiThread(()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,link),"局域网分享")));
+        }));
         }));
     }
     void records(boolean shares){
@@ -555,7 +653,7 @@ public final class MainActivity extends Activity {
                 if(rows.length()==0)p.addView(text("暂无记录",15));
                 for(int i=0;i<rows.length();i++){
                     JSONObject r=rows.optJSONObject(i);String date=android.text.format.DateFormat.format("yyyy-MM-dd HH:mm",r.optLong(shares?"expires":"time")).toString();
-                    p.addView(text(shares?r.optString("p")+" · 到期 "+date:date+" · "+r.optString("event")+" · "+r.optString("path"),14));
+                    p.addView(text(shares?r.optString("p")+" · 到期 "+date+" · 下载 "+r.optInt("downloads")+(r.optInt("maximum")>0?"/"+r.optInt("maximum"):"")+(r.optBoolean("locked")?" · 需提取码":""):date+" · "+r.optString("event")+" · "+r.optString("path"),14));
                     if(shares)p.addView(button("撤销链接",false,()->confirm("确认撤销？",()->work(()->{
                         drive.bytes("share",new JSONObject().put("op","cancel").put("id",r.getString("id")));message("链接已撤销");
                     }))));
@@ -623,6 +721,17 @@ public final class MainActivity extends Activity {
         String path=item.optString("path");
         work(()->{
             drive.post("action",new JSONObject().put("op","recent").put("paths",new JSONArray().put(path)));
+            if(category(item)==2||category(item)==3){
+                Drive client=drive;
+                String ticket="";
+                try{ticket=client.post("stream",new JSONObject().put("path",path)).optString("ticket");}catch(IOException ignored){}
+                if(client!=drive)return;
+                if(ticket.matches("[A-F0-9]{64}")){
+                    String url=client.server+"/stream/"+ticket+"?view=1";
+                    runOnUiThread(()->{if(client==drive)display(null,item.optString("name"),category(item),path,url);});
+                    return;
+                }
+            }
             if(category(item)==4&&!path.toLowerCase(Locale.ROOT).endsWith(".pdf")){
                 if(path.toLowerCase(Locale.ROOT).endsWith(".zip")){
                     File file=drive.fetch(this,path,false,this::message);
@@ -644,7 +753,7 @@ public final class MainActivity extends Activity {
     VideoView video;String playback;
     private android.media.MediaPlayer audio;
     String elapsed(int ms){return String.format(Locale.ROOT,"%02d:%02d",ms/60000,ms/1000%60);}
-    void audioPlayer(File file,String path){
+    void audioPlayer(String source,String path){
         playback="position-"+path;
         columnLimit=620;
         var sc=new ScrollView(this);body.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
@@ -681,7 +790,7 @@ public final class MainActivity extends Activity {
         });
         player.setOnCompletionListener(mp->{mp.seekTo(0);toggle.setText("播放");});
         player.setOnErrorListener((mp,what,extra)->{stopVideo();message("无法播放此音频");return true;});
-        try{player.setDataSource(file.getAbsolutePath());player.prepareAsync();}
+        try{player.setDataSource(source);player.prepareAsync();}
         catch(Exception e){stopVideo();message("无法播放此音频");}
     }
     void stopVideo(){
@@ -690,7 +799,8 @@ public final class MainActivity extends Activity {
             audio.release();audio=null;
         }
         if(video!=null){prefs().edit().putInt(playback,video.getCurrentPosition()).apply();video.stopPlayback();video=null;}}
-    void display(File file,String name,int k,String path){
+    void display(File file,String name,int k,String path){display(file,name,k,path,file.getAbsolutePath());}
+    void display(File file,String name,int k,String path,String source){
         stopVideo();reset();subpage=true;
         var bar=pageHeader(name,this::home);
         if(k==1){
@@ -715,7 +825,7 @@ public final class MainActivity extends Activity {
             });
             image.setOnTouchListener((v,e)->{zoom.onTouchEvent(e);if(!zoom.isInProgress())swipe.onTouchEvent(e);return true;});
             body.addView(image,new LinearLayout.LayoutParams(-1,0,1));
-        }else if(k==3){audioPlayer(file,path);
+        }else if(k==3){audioPlayer(source,path);
         }else if(k==2){
             playback="position-"+path;video=new VideoView(this);
             var controller=new MediaController(this);controller.setAnchorView(video);video.setMediaController(controller);
@@ -725,7 +835,7 @@ public final class MainActivity extends Activity {
                 })));});
             var frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);
             frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-            body.addView(frame,new LinearLayout.LayoutParams(-1,0,1));video.setVideoPath(file.getAbsolutePath());
+            body.addView(frame,new LinearLayout.LayoutParams(-1,0,1));video.setVideoPath(source);
         }else if(name.toLowerCase(Locale.ROOT).endsWith(".pdf")){
             var image=new ImageView(this);image.setAdjustViewBounds(true);
             var paper=new ScrollView(this);paper.addView(image,new ScrollView.LayoutParams(-1,-2));
@@ -747,12 +857,26 @@ public final class MainActivity extends Activity {
         }else message("请在文件管理器中查看已下载的文件");
     }
     void offline(JSONObject row){
+        JSONArray entries=snapshot.optJSONArray("entries");
         work(()->{
-            String path=row.getString("path");
-            File src=drive.fetch(this,path,false,this::message);
-            File dst=new File(drive.offline(this),Drive.hash(path).substring(0,8)+"-"+new File(row.getString("name")).getName());
-            java.nio.file.Files.copy(src.toPath(),dst.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            message("已保存到离线文件");
+            int count=0;
+            String prefix=row.getString("path")+"/";
+            for(int i=0;i<(row.optBoolean("dir")?entries.length():1);i++){
+                var item=row.optBoolean("dir")?entries.getJSONObject(i):row;
+                String path=item.getString("path");
+                if(item.optBoolean("dir")||item!=row&&!path.startsWith(prefix))continue;
+                File src=drive.fetch(this,path,false,this::message);
+                drive.verifyCopy(src,path);
+                File dst=new File(drive.offline(this),Drive.hash(path).substring(0,8)+"-"+new File(item.getString("name")).getName());
+                File temp=File.createTempFile("offline-",".tmp",dst.getParentFile());
+                try{
+                    java.nio.file.Files.copy(src.toPath(),temp.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    java.nio.file.Files.move(temp.toPath(),dst.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }finally{temp.delete();}
+                count++;
+            }
+            OfflineProvider.changed(this);
+            message(row.optBoolean("dir")?"已保存到离线文件 · "+count+" 项":"已保存到离线文件");
         });
     }
     void offlineList(){
@@ -763,7 +887,7 @@ public final class MainActivity extends Activity {
                 String name=file.getName();JSONObject row=new JSONObject().put("name",name);
                 String displayName=name.replaceFirst("^[A-Za-z0-9_-]{8}-","");
                 p.addView(button(displayName,false,()->display(file,displayName,category(row),name)));
-                p.addView(button("移除离线副本",false,()->confirm("仅移除本机副本？",()->{file.delete();offlineList();})));
+                p.addView(button("移除离线副本",false,()->confirm("仅移除本机副本？",()->{file.delete();OfflineProvider.changed(this);offlineList();})));
             }
         }catch(Exception e){message(e.getMessage());}
     }
@@ -774,11 +898,11 @@ public final class MainActivity extends Activity {
             cards.edit().putString(owner,new JSONObject().put("label",drive.server+" · "+(snapshot==null?"设备":snapshot.optString("user")))
                 .put("iv",session.getString("iv","")).put("secret",session.getString("secret","")).toString()).commit();
             var options=new LinkedHashMap<String,Runnable>();
-            options.put("连接新账号",()->{session.edit().clear().commit();recreate();});
+            options.put("连接新账号",()->{session.edit().clear().commit();OfflineProvider.changed(this);recreate();});
             for(var pair:cards.getAll().entrySet()){
                 var card=new JSONObject((String)pair.getValue());String key=pair.getKey();
                 options.put(card.getString("label")+" · "+key.substring(0,5),()->{
-                    session.edit().putString("iv",card.optString("iv")).putString("secret",card.optString("secret")).commit();recreate();
+                    session.edit().putString("iv",card.optString("iv")).putString("secret",card.optString("secret")).commit();OfflineProvider.changed(this);recreate();
                 });
             }
             menu("切换连接",options);
@@ -786,6 +910,7 @@ public final class MainActivity extends Activity {
     }
     void unlock(){
         if(!prefs().getBoolean("lock",false)){ready();return;}
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         reset();body.addView(button("验证身份",true,this::authenticate));authenticate();
     }
     void authenticate(){
@@ -801,16 +926,43 @@ public final class MainActivity extends Activity {
             if(prompt!=null)startActivityForResult(prompt,9);
         }
     }
+    void backupRules(){
+        var p=page("备份规则与目录");
+        if(prefs().contains("tree"))for(String uri:prefs().getStringSet("backupRoots",java.util.Collections.singleton(prefs().getString("tree",""))))
+            p.addView(text(Uri.decode(Uri.parse(uri).getLastPathSegment()),14));
+        p.addView(text("再次选择目录会追加。停止备份可清空目录。",14));
+        var from=field("开始小时",false);var to=field("结束小时",false);
+        from.setText(""+prefs().getInt("startHour",0));to.setText(""+prefs().getInt("endHour",0));
+        p.addView(text("允许开始扫描的时段（0–23，可跨夜，相同为全天）",15));p.addView(from);p.addView(to);
+        var size=field("最大 MiB",false);size.setText(""+prefs().getLong("backupMiB",0));
+        p.addView(text("单个文件大小上限（MiB，0 不限）",15));p.addView(size);
+        var exclude=field("排除扩展名，例如 tmp,zip",false);
+        exclude.setText(String.join(",",prefs().getStringSet("excluded",java.util.Collections.emptySet())));
+        p.addView(exclude);
+        p.addView(button("保存规则",true,()->{
+            try{
+                int a=Integer.parseInt(from.getText().toString()),b=Integer.parseInt(to.getText().toString()),m=Integer.parseInt(size.getText().toString());
+                if(a<0||a>23||b<0||b>23||m<0)throw new NumberFormatException();
+                var extensions=new java.util.HashSet<String>();
+                for(String ext:exclude.getText().toString().toLowerCase(Locale.ROOT).split("[,，]")){
+                    String cleaned=ext.trim().replace(".","");if(!cleaned.isEmpty())extensions.add(cleaned);
+                }
+                prefs().edit().putInt("startHour",a).putInt("endHour",b).putLong("backupMiB",m).putStringSet("excluded",extensions).apply();
+                settings();
+            }catch(NumberFormatException e){message("请检查小时和大小上限");}
+        }));
+    }
     void settings(){
         var p=page("备份与设置");
         p.addView(text("Wi-Fi 增量备份 · "+(prefs().contains("tree")?"已启用":"未启用"),16));
         if(snapshot!=null&&snapshot.optBoolean("write")){
             p.addView(button("选择备份目录",false,()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3)));
+            p.addView(button("备份规则与目录",false,this::backupRules));
             CheckBox power=new CheckBox(this);power.setText("仅在充电时备份");power.setChecked(prefs().getBoolean("charging",false));
             power.setOnCheckedChangeListener((v,value)->{prefs().edit().putBoolean("charging",value).apply();if(prefs().contains("tree"))BackupJob.schedule(this,value);});p.addView(power);
             if(prefs().contains("tree")){
                 p.addView(button("立即备份",false,()->work(()->{BackupJob.scan(this,drive);load(drive);})));
-                p.addView(button("停止自动备份",false,()->{prefs().edit().remove("tree").commit();getSystemService(JobScheduler.class).cancel(8789);settings();}));
+                p.addView(button("停止自动备份",false,()->{prefs().edit().remove("tree").remove("backupRoots").commit();getSystemService(JobScheduler.class).cancel(8789);settings();}));
             }
         }
         p.addView(button("传输限速 · "+prefs().getInt("limit",0)+" KiB/s",false,()->choose("每任务限速",new String[]{"不限","512 KiB/s","1 MiB/s","2 MiB/s","4 MiB/s"},i->{prefs().edit().putInt("limit",new int[]{0,512,1024,2048,4096}[i]).apply();settings();})));
@@ -818,8 +970,19 @@ public final class MainActivity extends Activity {
             if(!Transfers.ids(this,owner).isEmpty()){message("请先完成传输");return;}
             pictures.evictAll();File[] files=new File(getCacheDir(),owner).listFiles();if(files!=null)for(File f:files)if(f.isFile())f.delete();message("已清理预览缓存");
         }));
+        CheckBox publish=new CheckBox(this);
+        publish.setText("在系统文件选择器中显示离线文件（只读）");
+        publish.setChecked(prefs().getBoolean("publishOffline",false)&&!prefs().getBoolean("lock",false));
+        publish.setEnabled(!prefs().getBoolean("lock",false));
+        publish.setOnCheckedChangeListener((v,on)->{
+            prefs().edit().putBoolean("publishOffline",on).apply();OfflineProvider.changed(this);
+        });
         CheckBox secure=new CheckBox(this);secure.setChecked(prefs().getBoolean("lock",false));secure.setText("启动时验证系统身份");
-        secure.setOnCheckedChangeListener((v,on)->{if(on&&!getSystemService(KeyguardManager.class).isDeviceSecure()){message("请先设置系统锁屏密码");secure.setChecked(false);return;}prefs().edit().putBoolean("lock",on).apply();});p.addView(secure);
+        secure.setOnCheckedChangeListener((v,on)->{if(on&&!getSystemService(KeyguardManager.class).isDeviceSecure()){message("请先设置系统锁屏密码");secure.setChecked(false);return;}prefs().edit().putBoolean("lock",on).apply();
+            if(on)publish.setChecked(false);
+            publish.setEnabled(!on);OfflineProvider.changed(this);
+            if(on)getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);});p.addView(secure);p.addView(publish);
     }
 }
 

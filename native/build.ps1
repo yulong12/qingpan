@@ -1,3 +1,4 @@
+param([switch]$Development)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $work="$pwd\windows\work"
@@ -26,6 +27,7 @@ if(Test-Path "$work\icon.ico"){$base+="/win32icon:$work\icon.ico"}
 & $csc @base "/out:$stage\Uninstall.exe" native\Setup.cs
 if($LASTEXITCODE){throw 'Uninstaller compile failed'}
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,$payload,[IO.Compression.CompressionLevel]::Fastest,$false)
-& $csc @base "/resource:$payload,runtime.zip" "/out:$pwd\dist\QingPan-Native-Setup.exe" native\Setup.cs
+$installer=if($Development){"$pwd\dist\QingPan-Native-3.0-dev-Setup.exe"}else{"$pwd\dist\QingPan-Native-Setup.exe"}
+& $csc @base "/resource:$payload,runtime.zip" "/out:$installer" native\Setup.cs
 if($LASTEXITCODE){throw 'Installer compile failed'}
-Get-Item dist/QingPan-Native-Setup.exe | Format-Table FullName,Length
+Get-Item $installer | Format-Table FullName,Length

@@ -149,8 +149,22 @@ final class Drive {
         }
         return f;
     }
+    void verifyCopy(File file,String path)throws Exception{
+        var digest=MessageDigest.getInstance("SHA-256");
+        try(var stream=new FileInputStream(file)){
+            byte[] block=new byte[262144];int n;
+            while((n=stream.read(block))!=-1){checkpoint.run();digest.update(block,0,n);}
+        }
+        StringBuilder hex=new StringBuilder();
+        for(byte b:digest.digest())hex.append(String.format("%02x",b&255));
+        String expected=request("GET","details?name="+URLEncoder.encode(path,"UTF-8").replace("+","%20"),null,null).getString("hash");
+        if(!expected.equalsIgnoreCase(hex.toString())){
+            file.delete();throw new IOException("下载校验失败，请重新下载");
+        }
+    }
     void download(Context context,String path,boolean zip,Uri target,java.util.function.Consumer<String> progress)throws Exception{
         File tmp=fetch(context,path,zip,progress);
+        if(!zip)verifyCopy(tmp,path);
         try(var in=new FileInputStream(tmp);OutputStream out=context.getContentResolver().openOutputStream(target,"wt")){
             if(out==null)throw new IOException("不能打开目标");copy(in,out);
         }
@@ -160,40 +174,53 @@ final class Drive {
         upload(context,source,name,folder,progress,false);
     }
     void upload(Context context,Uri source,String name,String folder,java.util.function.Consumer<String> progress,boolean backup)throws Exception{
-        File tmp=File.createTempFile("qingpan",".upload",context.getCacheDir());
-        try{
-            progress.accept("校验中 · "+name);
-            MessageDigest hash=MessageDigest.getInstance("SHA-256");
-            try(InputStream in=context.getContentResolver().openInputStream(source);
-                DigestOutputStream out=new DigestOutputStream(new FileOutputStream(tmp),hash)){
-                if(in==null)throw new IOException("无法读取文件");
-                byte[] buffer=new byte[128*1024];int count;long staged=0;
-                while((count=in.read(buffer))!=-1){
-                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                    if(staged>=4194304){checkpoint.run();staged=0;}
-                    out.write(buffer,0,count);staged+=count;
-                }
+        progress.accept("校验中 · "+name);
+        MessageDigest hash=MessageDigest.getInstance("SHA-256");
+        long size=0;
+        try(InputStream in=context.getContentResolver().openInputStream(source)){
+            if(in==null)throw new IOException("无法读取文件");
+            byte[] buffer=new byte[128*1024];int count;
+            while((count=in.read(buffer))!=-1){
+                checkpoint.run();
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                hash.update(buffer,0,count);size+=count;
             }
-            sendFile(tmp,name,folder,hash.digest(),progress,backup);
-        }finally{tmp.delete();}
+        }
+        try(InputStream in=context.getContentResolver().openInputStream(source)){
+            if(in==null)throw new IOException("无法重新打开文件");
+            sendStream(in,size,name,folder,hash.digest(),progress,backup);
+        }
     }
     JSONObject sendFile(File tmp,String name,String folder,byte[] digest,java.util.function.Consumer<String> progress)throws Exception{
         return sendFile(tmp,name,folder,digest,progress,false);
     }
     JSONObject sendFile(File tmp,String name,String folder,byte[] digest,java.util.function.Consumer<String> progress,boolean backup)throws Exception{
+        try(InputStream in=new FileInputStream(tmp)){
+            return sendStream(in,tmp.length(),name,folder,digest,progress,backup);
+        }
+    }
+    JSONObject sendStream(InputStream input,long size,String name,String folder,byte[] digest,java.util.function.Consumer<String> progress,boolean backup)throws Exception{
             StringBuilder hex=new StringBuilder();for(byte b:digest)hex.append(String.format("%02x",b&255));
             checkpoint.run();
-            JSONObject job=post("begin",new JSONObject().put("backup",backup).put("dir",folder).put("name",name).put("size",tmp.length()).put("hash",hex.toString()));
+            JSONObject job=post("begin",new JSONObject().put("backup",backup).put("dir",folder).put("name",name).put("size",size).put("hash",hex.toString()));
             String id=job.optString("id");
-            try(RandomAccessFile reader=new RandomAccessFile(tmp,"r")){
+            long position=0;
+            try(DataInputStream reader=new DataInputStream(input)){
                 while(!job.has("path")){
                     checkpoint.run();
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                     long offset=job.getLong("offset");
-                    if(id.isEmpty()||offset<0||offset>tmp.length())throw new IOException("续传位置无效");
-                    byte[] part=new byte[(int)Math.min(4*1024*1024,tmp.length()-offset)];
-                    reader.seek(offset);reader.readFully(part);
-                    progress.accept("上传 "+name+" · "+(offset*100/Math.max(1,tmp.length()))+"%");
+                    if(id.isEmpty()||offset<0||offset>size)throw new IOException("续传位置无效");
+                    byte[] part=new byte[(int)Math.min(4*1024*1024,size-offset)];
+                    if(offset<position)throw new IOException("续传位置回退");
+                    while(position<offset){
+                        checkpoint.run();
+                        long skipped=reader.skip(Math.min(offset-position,4194304L));
+                        if(skipped==0){reader.readByte();skipped=1;}
+                        position+=skipped;
+                    }
+                    reader.readFully(part);position+=part.length;
+                    progress.accept("上传 "+name+" · "+(offset*100/Math.max(1,size))+"%");
                     long start=System.currentTimeMillis();
                     job=request("PUT","chunk?id="+URLEncoder.encode(id,"UTF-8")+"&offset="+offset,part,null);
                     if(limit>0&&!job.has("path")){
@@ -201,10 +228,12 @@ final class Drive {
                         while(System.currentTimeMillis()<until){checkpoint.run();Thread.sleep(150);}
                     }
                     long elapsed=Math.max(1,System.currentTimeMillis()-start);
-                    progress.accept(name+" · "+(offset+part.length)*100/Math.max(1,tmp.length())+"% · "+part.length*1000L/elapsed/1024+" KiB/s");
+                    progress.accept(name+" · "+(offset+part.length)*100/Math.max(1,size)+"% · "+part.length*1000L/elapsed/1024+" KiB/s");
                     if(!job.has("path")&&job.getLong("offset")<=offset)throw new IOException("续传中断，请重新选取原文件");
                 }
             }
+            if(backup&&!post("verify",new JSONObject().put("path",job.getString("path")).put("hash",hex.toString())).optBoolean("verified"))
+                throw new IOException("备份校验失败");
             return job;
     }
 }

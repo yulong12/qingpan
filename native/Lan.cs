@@ -12,6 +12,26 @@ sealed class Lan(Store db, int port, bool local = false)
     WebApplication? host; Discovery? discovery;
     public string Url = "";
     public long Received, Sent;
+    sealed class Watch : IDisposable
+    {
+        readonly FileSystemWatcher watcher;
+        string version=Id();
+        public string Version => System.Threading.Volatile.Read(ref version);
+        public string Root => watcher.Path;
+        public Watch(string path)
+        {
+            watcher=new FileSystemWatcher(path){IncludeSubdirectories=true};
+            void Mark(object sender,EventArgs args)=>System.Threading.Volatile.Write(ref version,Id());
+            watcher.Changed+=Mark; watcher.Created+=Mark; watcher.Deleted+=Mark;
+            watcher.Renamed+=Mark; watcher.Error+=Mark;
+            watcher.EnableRaisingEvents=true;
+        }
+        public void Dispose()=>watcher.Dispose();
+    }
+    readonly Dictionary<string,Watch> watchers=[];
+    readonly CatalogPages catalog = new();
+    sealed record StreamGrant(string Device,string Path,long Size,long Modified,long Until);
+    readonly Dictionary<string,StreamGrant> streams = [];
     readonly Dictionary<string, (long, int)> failures = [];
     public async Task Start()
     {
@@ -52,14 +72,23 @@ sealed class Lan(Store db, int port, bool local = false)
         });
         await host.StartAsync(); if (nic != null) try { discovery = new Discovery(ip, port, Url); } catch (System.Net.Sockets.SocketException) { /* manual pairing remains available */ }
     }
-    public async Task Stop() { discovery?.Dispose(); if (host != null) { await host.StopAsync(); await host.DisposeAsync(); host = null; } }
+    public async Task Stop() { discovery?.Dispose(); if (host != null) { await host.StopAsync(); await host.DisposeAsync(); host = null; } foreach(var watch in watchers.Values) watch.Dispose(); watchers.Clear(); streams.Clear(); }
     static string Mime(string f) => Path.GetExtension(f).ToLowerInvariant() switch { ".js" => "text/javascript", ".css" => "text/css", ".html" => "text/html; charset=utf-8", ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp", ".mp4" or ".mov" => "video/mp4", ".mp3" => "audio/mpeg", ".pdf" => "application/pdf", ".webmanifest" => "application/manifest+json", _ => "application/octet-stream" };
     async Task<IResult> Handle(HttpContext c, string route, string peer)
     {
         var r = c.Request; string Q(string k) => r.Query[k].ToString();
         bool post = r.Method == "POST", get = r.Method == "GET";
         async Task<J> Body() => await r.ReadFromJsonAsync<J>() ?? throw new Exception();
-        if (route.StartsWith("/shared/") && get) { var file = db.Shared(route[8..]); return Results.File(file, "application/octet-stream", Path.GetFileName(file)); }
+        if (route.StartsWith("/shared/") && (get || post))
+        {
+            var code = route[8..];
+            c.Response.Headers.CacheControl="no-store";
+            if(get && db.Get("shares",Hash(Encoding.UTF8.GetBytes(code)))?["password"] != null)
+                return Results.Content("<meta charset=utf-8><meta name=viewport content='width=device-width'><form method=post>轻盘 · 提取码 <input name=pin type=password inputmode=numeric pattern='[0-9]{6}' required><button>下载</button></form>","text/html; charset=utf-8");
+            if(post) Require(r.HasFormContentType && r.ContentLength is >0 and <128);
+            var file = db.Shared(code,post ? (await r.ReadFormAsync())["pin"].ToString() : "");
+            return Results.File(file, "application/octet-stream", Path.GetFileName(file));
+        }
         if ((route == "/pair" || route == "/login" && r.IsHttps) && post)
         {
             var (start, count) = failures.GetValueOrDefault(peer); if (Now - start > 60000) { start = Now; count = 0; }
@@ -71,21 +100,53 @@ sealed class Lan(Store db, int port, bool local = false)
             db.Log(account, "配对", peer); c.Response.Cookies.Append("drive", token, new() { HttpOnly = true, SameSite = SameSiteMode.Strict, Path = "/" }); return Results.Json(new { token });
         }
         var auth = r.Headers.Authorization.ToString(); var sid = Hash(Encoding.UTF8.GetBytes(auth.StartsWith("Bearer ") ? auth[7..] : r.Cookies["drive"] ?? ""));
+        StreamGrant? grant = null;
+        if (route.StartsWith("/stream/"))
+        {
+            if (!(get || r.Method == "HEAD") || !streams.TryGetValue(route[8..],out grant) || grant.Until <= Now)
+                return Results.Unauthorized();
+            sid = grant.Device;
+            route = "/file";
+        }
         var device = db.Get("devices", sid); var u = device == null ? null : db.Get("users", device.S("user"));
         if (u == null || device == null || u.B("disabled") || device.B("desktop") || device.N("expires") > 0 && device.N("expires") < Now) return Results.Json(new { error = "请重新配对" }, statusCode: 401);
         var uid = u.S("id"); var root = db.Folder(u);
+        if (route == "/changes" && get)
+        {
+            if (!watchers.TryGetValue(uid,out var watch) || watch.Root!=root)
+            {
+                watch?.Dispose();
+                if(watchers.Count>=32){var first=watchers.First();first.Value.Dispose();watchers.Remove(first.Key);}
+                watchers[uid]=watch=new Watch(root);
+            }
+            c.Response.Headers.CacheControl="no-store";
+            return Results.Json(new {stamp=watch.Version+"-"+db.Revision(uid), protocol=3});
+        }
+        if (route == "/stream" && post)
+        {
+            var path = (await Body()).S("path");
+            var file = new FileInfo(Safe(root,path));
+            Require(file.Exists,"文件不存在");
+            foreach (var k in streams.Where(x=>x.Value.Until<=Now).Select(x=>x.Key).ToArray()) streams.Remove(k);
+            if(streams.Count>=512) streams.Remove(streams.MinBy(x=>x.Value.Until).Key);
+            var ticket = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            streams[ticket] = new(sid,path,file.Length,file.LastWriteTimeUtc.Ticks,Now+14400000);
+            c.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new {ticket});
+        }
         if (route == "/logout" && post) { db.Del("devices", sid); return Results.Json(new { ok = true }); }
+        if (route == "/files" && get && Q("sync") == "1") return catalog.Read(db,u,sid,r);
         if (route == "/files" && get) return Results.Json(new { entries = db.List(u).ToArray(), trash = db.All("trash:" + uid), free = new DriveInfo(root).AvailableFreeSpace, quota = u.N("quota"), uid, user = u.S("name"), write = u.B("write"), admin = false, desktop = false, secure = r.IsHttps });
         if (route == "/history" && get) return Results.Json(db.All("history:" + uid));
         if (route == "/verify" && post) { var data = await Body(); Require(Digest(Safe(root, data.S("path"))) == data.S("hash"), "校验失败"); return Results.Json(new { verified = true }); }
         if (route == "/action" && post) { var data = await Body(); var op = data.S("op"); foreach (var p in op == "mkdir" ? new[] { "" } : data["paths"]!.AsArray().Select(x => x!.ToString()).ToArray()) db.Action(u, op, p, data.S("name"), data.S("target")); return Results.Json(new { ok = true }); }
         if (route == "/zip" && get) return Results.File(Extras.Zip(root, r.Query["path"].Select(x => x!)), "application/zip", "轻盘.zip");
-        if (route == "/share" && post)
+        if ((route == "/share" || route == "/share/limited") && post)
         {
             var data = await Body(); var op = data.S("op"); var id = data.S("id");
-            if (op == "create") return Results.Json(new { link = Url + db.Share(u, data.S("p"), data.N("hours")) });
+            if (op == "create") return Results.Json(new { link = Url + db.Share(u, data.S("p"), data.N("hours"),data.S("pin"),data.N("maximum")) });
             if (op == "cancel") { Require(db.Get("shares", id)?.S("user") == uid); db.Del("shares", id); }
-            return Results.Json(db.All("shares").Where(x => x.S("user") == uid && x.N("expires") > Now));
+            return Results.Json(db.All("shares").Where(x => x.S("user") == uid && x.N("expires") > Now).Select(x=>new {id=x.S("id"),p=x.S("p"),expires=x.N("expires"),downloads=x.N("downloads"),maximum=x.N("maximum"),locked=x["password"]!=null}));
         }
         async Task<byte[]> Bytes() { using var mem = new MemoryStream(); await r.Body.CopyToAsync(mem); return mem.ToArray(); }
         if (route == "/version" && (post || r.Method == "PUT"))
@@ -112,7 +173,8 @@ sealed class Lan(Store db, int port, bool local = false)
         }
         if (get || r.Method == "HEAD")
         {
-            var p = Q("name"); var f = Safe(root, p); var info = new FileInfo(f); Require(info.Exists, "文件不存在");
+            var p = grant?.Path ?? Q("name"); var f = Safe(root, p); var info = new FileInfo(f);
+            if (grant != null && (!info.Exists || grant.Size!=info.Length || grant.Modified!=info.LastWriteTimeUtc.Ticks)) return Results.Unauthorized(); Require(info.Exists, "文件不存在");
             if (route == "/details") return Results.Json(new { created = new DateTimeOffset(info.CreationTimeUtc).ToUnixTimeMilliseconds(), hash = Digest(f), versions = db.All("versions:" + uid).Where(v => v.S("path") == p) });
             if (route == "/document") return Results.Json(new { text = Documents.Preview(f) });
             if (route == "/file")

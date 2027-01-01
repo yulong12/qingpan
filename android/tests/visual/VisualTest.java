@@ -24,6 +24,12 @@ public final class VisualTest extends Instrumentation {
     static final String[] names={"项目资料","湖畔.jpg","会议记录.txt","年度报告.pdf","资料归档.zip","演示视频.mp4","语音备忘.wav","山间.png","这是一份用来验证超长中文文件名显示及省略行为的测试文档-最终版.docx"};
     final List<JSONObject> rows=new ArrayList<>();
     String files;
+    final Queue<String> replies=new ArrayDeque<>();
+    final List<String> queries=new ArrayList<>();
+    String reply(URL url){
+        queries.add(url.getQuery());
+        return replies.isEmpty()?files:replies.remove();
+    }
     public void onCreate(Bundle args){super.onCreate(args);mode=args.getString("mode","full");start();}
     byte[] asset(String name)throws IOException{
         try(InputStream in=getContext().getAssets().open(name);ByteArrayOutputStream b=new ByteArrayOutputStream()){
@@ -32,12 +38,22 @@ public final class VisualTest extends Instrumentation {
     }
     class Fixture extends HttpURLConnection {
         byte[] data;
+        String hashFor(URL url)throws IOException{
+            try{
+                String name=URLDecoder.decode(url.getQuery(),"UTF-8");
+                String ext=name.substring(name.lastIndexOf('.')+1).split("&")[0];
+                byte[] data=asset("sample."+ext);
+                StringBuilder hash=new StringBuilder();
+                for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(data))hash.append(String.format("%02x",b&255));
+                return hash.toString();
+            }catch(Exception e){return "ab".repeat(32);}
+        }
         Fixture(URL url)throws IOException{
             super(url);
             String response=switch(url.getPath()){
                 case "/login","/pair" -> "{\"token\":\"55555555-5555-4555-9555-555555555555\"}";
-                case "/files" -> files;
-                case "/details" -> "{\"hash\":\""+"ab".repeat(32)+"\",\"versions\":[{\"id\":\"1\",\"time\":"+NOW+"}]}";
+                case "/files" -> reply(url);
+                case "/details" -> "{\"hash\":\""+hashFor(url)+"\",\"versions\":[{\"id\":\"1\",\"time\":"+NOW+"}]}";
                 case "/document" -> "{\"text\":\"会议记录\\n\\n第一项  确认本地备份路径\\n第二项  验证离线文件\"}";
                 case "/photos" -> "{\"duplicates\":[[\"湖畔.jpg\",\"湖畔副本.jpg\"]],\"similar\":[],\"places\":[[\"杭州\",[\"湖畔.jpg\"]]]}";
                 case "/share" -> "[{\"id\":\"1\",\"p\":\"会议记录.txt\",\"expires\":"+NOW+"}]";
@@ -139,10 +155,43 @@ public final class VisualTest extends Instrumentation {
     void back(){sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);SystemClock.sleep(160);waitForIdleSync();}
     void dialog(String id,Runnable r)throws Exception{ui(r);shot(id);back();}
     void page(String id,Runnable r,String label)throws Exception{ui(r);await(label);shot(id);ui(a::home);}
+    String page(String revision,boolean reset,String next,int index)throws Exception{
+        JSONArray entries=new JSONArray();
+        if(index>=0)entries.put(rows.get(index));
+        return new JSONObject(files).put("revision",revision).put("next",next).put("reset",reset)
+            .put("entries",entries).put("trash",new JSONArray()).put("removed",new JSONArray())
+            .put("removedTrash",new JSONArray()).toString();
+    }
+    void indexTest(Context c)throws Exception{
+        Drive client=new Drive("192.168.1.6","fixture-index");
+        c.deleteDatabase(FileIndex.filename(client.scope()));
+        replies.add(page("A",true,"ticket.1",1));replies.add(page("A",true,"",2));
+        try(var index=new FileIndex(c,client.scope())){
+            if(index.refresh(client).getJSONArray("entries").length()!=2||!queries.get(1).contains("cursor=ticket.1"))throw new AssertionError("initial pages");
+            replies.add(page("B",false,"ticket.2",3));replies.add(page("mixed",false,"",4));
+            try{index.refresh(client);throw new AssertionError("mixed revision accepted");}catch(IOException expected){}
+        }
+        try(var index=new FileIndex(c,client.scope())){
+            replies.add(page("A",false,"",-1));
+            if(index.refresh(client).getJSONArray("entries").length()!=2||!queries.get(4).contains("since=A"))throw new AssertionError("rollback");
+            JSONObject change=new JSONObject(page("B",false,"",4)).put("removed",new JSONArray().put(names[1]));
+            change.getJSONArray("trash").put(new JSONObject(rows.get(1).toString()).put("id","deleted"));
+            replies.add(change.toString());
+            var result=index.refresh(client);
+            if(result.getJSONArray("trash").length()!=1||result.getJSONArray("entries").length()!=2||
+                result.getJSONArray("entries").toString().contains(names[1]))throw new AssertionError("delta");
+            replies.add(page("C",false,"expired",1));replies.add("{\"restart\":true}");replies.add(page("D",true,"",3));
+            result=index.refresh(client);
+            if(result.getJSONArray("entries").length()!=1||result.getJSONArray("trash").length()!=0)throw new AssertionError("restart");
+            if(index.refresh(client).getJSONArray("entries").length()!=rows.size())throw new AssertionError("legacy fallback");
+        }
+        captured.add("index");
+    }
     void test()throws Exception{
         setup();
         Context c=getTargetContext();
         if(!"com.qingpan.visual".equals(c.getPackageName()))throw new IllegalStateException();
+        if(mode.equals("index")){indexTest(c);return;}
         out=new File(c.getExternalFilesDir(null),"screens");out.mkdirs();
         a=(MainActivity)startActivitySync(new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         await("连接轻盘");shot("01-login");click("通过 HTTPS 登录账号");shot("02-password");
@@ -156,6 +205,9 @@ public final class VisualTest extends Instrumentation {
         click("文件");ui(()->((EditText)get("搜索文件")).setText("不存在"));shot("05-empty");ui(()->((EditText)get("搜索文件")).setText(""));
         dialog("06-menu",a::more);
         page("07-settings",a::settings,"备份与设置");
+        page("53-storage",a::storageReport,"空间与连接");
+        page("54-backup",a::backupRules,"备份规则与目录");
+        page("55-share",()->a.share(rows.get(4)),"生成限时分享");
         page("08-transfers",a::tasks,"传输中心");
         page("09-offline",a::offlineList,"离线文件");
         if(!mode.equals("short")){
@@ -191,6 +243,23 @@ public final class VisualTest extends Instrumentation {
             ui(a::home);
         }
         ui(()->a.offline(rows.get(1)));await("已保存到离线文件");
+        var info=c.getPackageManager().resolveContentProvider(c.getPackageName()+".offline",0);
+        if(info==null||!"android.permission.MANAGE_DOCUMENTS".equals(info.readPermission))throw new AssertionError("provider permission");
+        var provider=new OfflineProvider();
+        provider.attachInfo(c,info);
+        var owner=Drive.current(c).scope();
+        var prefs=Transfers.prefs(c,owner);
+        try(var roots=provider.queryRoots(null)){if(roots.getCount()!=0)throw new AssertionError("must opt in");}
+        prefs.edit().putBoolean("publishOffline",true).commit();
+        try(var docs=provider.queryChildDocuments(owner,null,(String)null)){
+            if(!docs.moveToFirst())throw new AssertionError("missing offline file");
+            String key=docs.getString(0);
+            try(var fd=provider.openDocument(key,"r",null)){if(fd.getStatSize()<=0)throw new AssertionError("empty offline");}
+            try{provider.openDocument(key,"w",null);throw new AssertionError("write allowed");}catch(FileNotFoundException expected){}
+            try{provider.openDocument("../secret","r",null);throw new AssertionError("path allowed");}catch(FileNotFoundException expected){}
+            prefs.edit().putBoolean("lock",true).commit();
+            try{provider.openDocument(key,"r",null);throw new AssertionError("lock bypass");}catch(FileNotFoundException expected){}
+        }finally{prefs.edit().remove("publishOffline").remove("lock").commit();}
         page("23-saved",a::offlineList,"移除离线副本");
         click("回收站");dialog("24-trash",()->a.options(rows.get(2)));click("文件");
         a.prefs().edit().putString("task-demo",new JSONObject().put("state","已暂停").put("download",false).put("name",names[3]).toString()).commit();

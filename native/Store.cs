@@ -47,12 +47,12 @@ static class Util
         var salt = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)); return new() { ["salt"] = salt, ["digest"] = Convert.ToHexStringLower(Key(password, salt)) };
     }
     public static bool Match(J u, string pwd) => u["password"] is J p && CryptographicOperations.FixedTimeEquals(Key(pwd, p.S("salt")), Convert.FromHexString(p.S("digest")));
-    public static IEnumerable<string> Walk(string root)
+    public static IEnumerable<string> Walk(string root,bool recursive = true)
     {
         foreach (var f in Directory.EnumerateFileSystemEntries(root))
         {
             if (File.GetAttributes(f).HasFlag(FileAttributes.ReparsePoint)) continue;
-            yield return f; if (Directory.Exists(f)) foreach (var sub in Walk(f)) yield return sub;
+            yield return f; if (recursive && Directory.Exists(f)) foreach (var sub in Walk(f)) yield return sub;
         }
     }
     public static string Size(long n) => n < 1024 ? n + " B" : n < 1048576 ? $"{n / 1024d:N1} KB" : n < 1073741824 ? $"{n / 1048576d:N1} MB" : $"{n / 1073741824d:N2} GB";
@@ -80,8 +80,23 @@ sealed class Store : IDisposable
     }
     public J? Get(string s, string i) => Query("SELECT value FROM records WHERE scope=$s AND id=$i", s, i).FirstOrDefault();
     public List<J> All(string s) => Query("SELECT value FROM records WHERE scope=$s ORDER BY rowid DESC", s);
-    public void Put(string s, string i, J v) => Query("INSERT OR REPLACE INTO records VALUES($s,$i,$v)", s, i, v.ToJsonString());
-    public void Del(string s, string i) => Query("DELETE FROM records WHERE scope=$s AND id=$i", s, i);
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string,long> revisions = new();
+    public long Revision(string user) => revisions.GetValueOrDefault(user);
+    void Changed(string scope)
+    {
+        if(scope.StartsWith("meta:") || scope.StartsWith("trash:"))
+            revisions.AddOrUpdate(scope[(scope.IndexOf(':')+1)..],1,(_,n)=>n+1);
+    }
+    public void Put(string s,string i,J v)
+    {
+        Query("INSERT OR REPLACE INTO records VALUES($s,$i,$v)",s,i,v.ToJsonString());
+        Changed(s);
+    }
+    public void Del(string s,string i)
+    {
+        Query("DELETE FROM records WHERE scope=$s AND id=$i",s,i);
+        Changed(s);
+    }
     public J Config => Get("config", "options") ?? new J { ["hour"] = 2 };
     public void Log(J u, string action, string detail = "", long? bytes = null)
     {
@@ -111,11 +126,21 @@ sealed class Store : IDisposable
         foreach (var d in All("devices").Where(d => d.S("user") == u.S("id"))) Del("devices", d.S("id"));
         u["code"] = Pin(); Put("users", u.S("id"), u);
     }
-    public IEnumerable<J> List(J u)
+    public IEnumerable<J> List(J u,string? directory = null)
     {
-        var root = Folder(u); foreach (var f in Walk(root))
+        // Read metadata in one query rather than opening a SQL reader per file.
+        var metadata = new Dictionary<string,J>(StringComparer.Ordinal);
+        lock (db)
         {
-            var info = new FileInfo(f); var p = Rel(root, f); var m = Get("meta:" + u.S("id"), p) ?? new J();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT id,value FROM records WHERE scope=$s AND id NOT LIKE ':%'";
+            cmd.Parameters.AddWithValue("$s","meta:"+u.S("id"));
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) metadata.Add(reader.GetString(0),JsonNode.Parse(reader.GetString(1))!.AsObject());
+        }
+        var root = Folder(u); foreach (var f in Walk(directory==null ? root : Safe(root,directory),directory==null))
+        {
+            var info = new FileInfo(f); var p = Rel(root, f); var m = metadata.GetValueOrDefault(p) ?? new J();
             yield return new J { ["path"] = p, ["name"] = info.Name, ["dir"] = Directory.Exists(f), ["size"] = info.Exists ? info.Length : 0, ["time"] = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(), ["star"] = m.B("star"), ["recent"] = m.N("recent"), ["taken"] = m.N("taken"), ["live"] = m.S("live") };
         }
     }

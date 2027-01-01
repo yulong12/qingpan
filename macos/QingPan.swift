@@ -233,6 +233,10 @@ import UniformTypeIdentifiers
             step = try JSONDecoder().decode(ProgressReply.self,from:data)
             guard step.path != nil || (step.offset ?? 0) > offset else { throw URLError(.badServerResponse) }
         }
+        if backup, let path = step.path {
+            let verified = try await client.send("verify",["path":path,"hash":hash])
+            guard try JSONDecoder().decode([String:Bool].self,from:verified)["verified"] == true else { throw URLError(.cannotDecodeContentData) }
+        }
     }
 }
 
@@ -251,16 +255,25 @@ extension MacHome {
                 Button("选择文件夹开启双向增量同步…") {
                     let panel = NSOpenPanel()
                     panel.canChooseFiles = false; panel.canChooseDirectories = true
+                    panel.allowsMultipleSelection = true
                     panel.message = "每五分钟同步文件和最多八层子目录至相册备份/Mac同步。不同内容保留两份，不同步删除。"
                     panel.prompt = "开启同步"
                     if panel.runModal() == .OK,let path = panel.url?.resolvingSymlinksInPath().path,let client = try? api() {
+                        let paths = panel.urls.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+                        guard !paths.contains(where:{ a in a == "/" || paths.contains(where:{ b in a != b && b.hasPrefix(a+"/") }) }) else {
+                            status = "请选择互不包含的子目录"; return
+                        }
+                        defaults.set(paths.filter { $0 != path },forKey:"extraSync-"+client.scope)
                         syncPath = path; defaults.set(path,forKey:"sync-"+client.scope); synchronize()
                     }
                 }
             } else {
                 Button("立即同步 · "+syncPath) { synchronize() }
                 Button("停止自动同步") {
-                    if let client = try? api(){ defaults.removeObject(forKey:"sync-"+client.scope) }
+                    if let client = try? api(){
+                        defaults.removeObject(forKey:"sync-"+client.scope)
+                        defaults.removeObject(forKey:"extraSync-"+client.scope)
+                    }
                     syncPath = ""
                 }
             }
@@ -343,13 +356,18 @@ extension MacHome {
     }
     func synchronize() {
         run {
-            let local = URL(fileURLWithPath:syncPath,isDirectory:true)
-            let client = try api(), remote = "相册备份/Mac同步"
-            let data = try await client.send("files",query:[URLQueryItem(name:"deep",value:"1")])
-            let snapshot = try JSONDecoder().decode(LibrarySnapshot.self,from:data)
+            let client = try api()
+            let paths = [syncPath] + (defaults.stringArray(forKey:"extraSync-"+client.scope) ?? [])
+            let snapshot = try await client.library()
             let entries = Dictionary(grouping:snapshot.entries,by:{($0.path as NSString).deletingLastPathComponent})
-            guard local.resolvingSymlinksInPath().path == local.standardizedFileURL.path else {throw URLError(.noPermissionsToReadFile)}
-            let added = try await syncFolder(local,remote,entries,client,0)
+            var added = 0
+            for (index,path) in paths.enumerated() {
+                try await checkpoint()
+                let local = URL(fileURLWithPath:path,isDirectory:true)
+                guard !path.isEmpty,local.resolvingSymlinksInPath().path == local.standardizedFileURL.path else {throw URLError(.noPermissionsToReadFile)}
+                let remote = index == 0 ? "相册备份/Mac同步" : "相册备份/Mac同步-"+String(fingerprint(path).prefix(12))
+                added += try await syncFolder(local,remote,entries,client,0)
+            }
             complete("同步完成 · 本地新增 \(added) 个文件")
         }
     }
@@ -370,7 +388,7 @@ extension MacHome {
                 guard flags.isRegularFile == true,flags.isSymbolicLink == false else { continue }
                 let hash = try await Task.detached { try digest(file) }.value
                 hashes.insert(hash.lowercased())
-                let key = "syncHash-"+client.scope+fingerprint(file.path)
+                let key = "syncHash-"+client.scope+fingerprint(remote+"|"+file.path)
                 if defaults.string(forKey:key) != hash {
                     try await retry { try await upload(file,remote,backup:true) }
                     defaults.set(hash,forKey:key)
@@ -393,7 +411,7 @@ extension MacHome {
                 var dest = local.appending(path:entry.name)
                 if fm.fileExists(atPath:dest.path) { dest = local.appending(path:String(hash.prefix(10))+"-"+entry.name) }
                 try fm.copyItem(at:temp,to:dest)
-                defaults.set(check,forKey:"syncHash-"+client.scope+fingerprint(dest.path))
+                defaults.set(check,forKey:"syncHash-"+client.scope+fingerprint(remote+"|"+dest.path))
                 hashes.insert(hash); added += 1
             }
             if depth < 8 {

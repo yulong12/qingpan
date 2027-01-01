@@ -70,6 +70,10 @@ struct Share: UIViewControllerRepresentable {
     @State private var confirmRemoval = false
     @AppStorage("lock") private var lock = false
     @AppStorage("onlyCharging") private var onlyCharging = false
+    @AppStorage("scanStart") private var scanStart = 0
+    @AppStorage("scanEnd") private var scanEnd = 0
+    @AppStorage("scanMiB") private var scanMiB = 0
+    @AppStorage("scanExclude") private var scanExclude = ""
     @AppStorage("albumFilter") private var albumFilter = ""
     @AppStorage("backup") private var backup = false
     @State private var code = ""
@@ -292,7 +296,18 @@ struct Share: UIViewControllerRepresentable {
                             } else { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:taskID) }
                         }
                     Toggle("仅充电时扫描",isOn:$onlyCharging)
-                    TextField("仅备份指定相册（留空为全部）",text:$albumFilter)
+                    TextField("相册名，以逗号分隔，留空为全部",text:$albumFilter)
+                    DisclosureGroup("备份规则") {
+                        Stepper("开始扫描 · \(scanStart) 时",value:$scanStart,in:0...23)
+                        Stepper("结束扫描 · \(scanEnd) 时",value:$scanEnd,in:0...23)
+                        Text("起止相同表示全天。仅限制新扫描，后台启动时间由系统决定。").font(.caption)
+                        TextField("排除扩展名，例如 mov,heic",text:$scanExclude)
+                        HStack {
+                            Text("单文件上限 MiB")
+                            TextField("0",value:$scanMiB,format:.number).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                        }
+                        Text("0 表示不限。资源导出后检查大小。").font(.caption)
+                    }
                     Text("归档位置 · 相册备份/" + service.deviceFolder)
                     if backup {
                         Button("立即扫描") { Task { await service.scan() } }

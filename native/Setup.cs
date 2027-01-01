@@ -52,7 +52,7 @@ class Setup {
         File.WriteAllText(Path.Combine(profile,"storage.path"),data);Shortcut(desktop);Shortcut(menu);
         using(var key=Registry.CurrentUser.CreateSubKey(reg)){
             key.SetValue("DisplayName","轻盘原生版");
-            key.SetValue("DisplayVersion","2.0.0");
+            key.SetValue("DisplayVersion","3.0.0-dev");
             key.SetValue("DisplayIcon",exe);
             key.SetValue("UninstallString","\""+uninstaller+"\" --remove");
             key.SetValue("InstallLocation",target);
